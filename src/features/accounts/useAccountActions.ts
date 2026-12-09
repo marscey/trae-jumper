@@ -4,6 +4,7 @@ import type { AccountWithUsage } from "../../types";
 import type { AddToastFn } from "../../hooks/useToast";
 import type { ConfirmModalState, ContextMenuState } from "../../hooks/useAppModals";
 import type { SetStateFn } from "./types";
+import { recordTraeCheckinStatus } from "../../hooks/useAccountsData";
 
 interface UseAccountActionsParams {
   accounts: AccountWithUsage[];
@@ -253,16 +254,35 @@ export function useAccountActions({
     addToast("info", `正在刷新 ${ids.length} 个${platformFilter === "trae" ? "Trae" : "豆包"}账号...`);
 
     // 并行刷新（底层与 handleRefreshAccount 一致：usage + credits）
+    // TRAE 平台额外同步刷新签到状态（手动刷新不受每日缓存限制）
     const results = await Promise.allSettled(
       ids.map(async (id) => {
+        const acct = accounts.find((a) => a.id === id);
+        const isDoubao = acct?.platform === "doubao";
         try {
-          const [usage, credits] = await Promise.all([
+          // 豆包账号走豆包额度接口（D2），不能调用 Trae 的 usage/credits
+          if (isDoubao) {
+            const quota = await api.getDoubaoQuota(id);
+            setAccounts((prev) =>
+              prev.map((a) => (a.id === id ? { ...a, doubao_quota: quota } : a))
+            );
+            return { id, success: true };
+          }
+          const [usage, credits, checkin] = await Promise.all([
             api.getAccountUsage(id),
             api.getAccountCredits(id).catch(() => null),
+            platformFilter === "trae"
+              ? api.checkinStatus(id).catch(() => null)
+              : Promise.resolve(null),
           ]);
           setAccounts((prev) =>
-            prev.map((a) => (a.id === id ? { ...a, usage, credits } : a))
+            prev.map((a) =>
+              a.id === id
+                ? { ...a, usage, credits, ...(checkin ? { checkin_status: checkin } : {}) }
+                : a
+            )
           );
+          if (checkin) recordTraeCheckinStatus(id, checkin);
           return { id, success: true };
         } catch (err: any) {
           markTokenExpired(id, err);

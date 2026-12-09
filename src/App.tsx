@@ -205,6 +205,15 @@ function App() {
     refreshAccount: handleRefreshAccount,
   });
 
+  // 批量签到范围计数：当前 tab 下——有勾选按勾选数，否则按当前 tab 全部账号
+  const checkinScopeCount = (() => {
+    const scoped = accounts.filter((a) =>
+      platformFilter === "doubao" ? a.platform === "doubao" : a.platform !== "doubao"
+    );
+    const sel = scoped.filter((a) => selectedIds.has(a.id));
+    return sel.length > 0 ? sel.length : scoped.length;
+  })();
+
   const {
     importing,
     handleShowExportInfo,
@@ -265,7 +274,20 @@ function App() {
             onSelectAll={handleSelectAll}
             onBatchRefresh={handleBatchRefresh}
             onCheckCurrent={handleCheckCurrent}
-            onCheckinAll={handleCheckinAll}
+            onCheckinAll={() => {
+              const label = platformFilter === "doubao" ? "豆包" : "Trae";
+              setConfirmModal({
+                isOpen: true,
+                title: "确认批量签到",
+                message: `将对当前「${label}」页的 ${checkinScopeCount} 个账号执行签到，是否继续？`,
+                type: "info",
+                confirmText: "开始签到",
+                onConfirm: () => {
+                  setConfirmModal(null);
+                  handleCheckinAll();
+                },
+              });
+            }}
             onSwitchSelected={handleSwitchAccount}
             onBatchDelete={handleBatchDelete}
             onSelect={handleSelectAccount}
@@ -479,7 +501,7 @@ function App() {
         <div className="global-busy-overlay">
           <div className="global-busy-card">
             <div className="global-busy-spinner" />
-            <div className="global-busy-title">正在批量签到 {accounts.length} 个账号</div>
+            <div className="global-busy-title">正在批量签到 {checkinScopeCount} 个账号</div>
             <div className="global-busy-sub">
               每个账号之间有随机延迟，预计 10~60 秒完成<br />
               请勿在此期间切换账号或关闭应用

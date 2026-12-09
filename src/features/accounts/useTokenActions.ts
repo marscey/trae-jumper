@@ -4,6 +4,7 @@ import type { AccountWithUsage } from "../../types";
 import type { AddToastFn } from "../../hooks/useToast";
 import type { SetStateFn } from "./types";
 import type { UpdateTokenModalState } from "../../hooks/useAppModals";
+import { recordTraeCheckinStatus } from "../../hooks/useAccountsData";
 
 interface UseTokenActionsParams {
   accounts: AccountWithUsage[];
@@ -40,29 +41,38 @@ export function useTokenActions({
     try {
       const current = accounts.find((a) => a.id === accountId);
       if (current?.platform === "doubao") {
-        // 豆包：刷新资料 + 额度概览（D2），不走 Trae 用量/积分接口
-        const [account, quota] = await Promise.all([
+        // 豆包：刷新资料 + 额度概览（D2）+ 签到状态（D10，右键刷新时请求一次，不轮询）
+        const [account, quota, checkin] = await Promise.all([
           api.getAccount(accountId).catch(() => null),
           api.getDoubaoQuota(accountId).catch(() => null),
+          api.doubaoCheckinStatus(accountId).catch(() => null),
         ]);
         setAccounts((prev) =>
           prev.map((a) =>
-            a.id === accountId ? { ...a, ...(account || {}), doubao_quota: quota } : a
+            a.id === accountId
+              ? { ...a, ...(account || {}), doubao_quota: quota, ...(checkin ? { doubao_checkin: checkin } : {}) }
+              : a
           )
         );
         addToast("success", "数据刷新成功");
         return;
       }
-      const [account, usage, credits] = await Promise.all([
+      const [account, usage, credits, checkin] = await Promise.all([
         api.getAccount(accountId).catch(() => null),
         api.getAccountUsage(accountId),
         api.getAccountCredits(accountId).catch(() => null),
+        // 手动刷新时同步刷新签到状态（不受每日缓存限制），
+        // 避免用户已在 TRAE 客户端签到、TJ 侧仍显示未签到
+        api.checkinStatus(accountId).catch(() => null),
       ]);
       setAccounts((prev) =>
         prev.map((a) =>
-          a.id === accountId ? { ...a, ...(account || {}), usage, credits } : a
+          a.id === accountId
+            ? { ...a, ...(account || {}), usage, credits, ...(checkin ? { checkin_status: checkin } : {}) }
+            : a
         )
       );
+      if (checkin) recordTraeCheckinStatus(accountId, checkin);
       addToast("success", "数据刷新成功");
     } catch (err: any) {
       markTokenExpired(accountId, err);

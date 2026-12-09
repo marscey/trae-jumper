@@ -623,6 +623,10 @@ pub struct AccountBrief {
     /// 账号所属平台（trae / doubao）
     #[serde(default)]
     pub platform: AccountPlatform,
+    /// 豆包额度快照（投影自持久化的 `Account.doubao_snapshot`）。
+    /// 豆包自动轮询暂停期间，前端用它展示上次已知额度，无需再次请求 D2/D3。
+    #[serde(default)]
+    pub doubao_quota: Option<DoubaoQuotaView>,
 }
 
 impl From<&Account> for AccountBrief {
@@ -648,6 +652,7 @@ impl From<&Account> for AccountBrief {
             login_type: AccountLoginType::StandaloneManual, // 默认为仅库内，由 AccountManager 设置
             restart_after_refresh_override: account.restart_after_refresh_override,
             platform: account.platform,
+            doubao_quota: account.doubao_snapshot.clone(),
         }
     }
 }
@@ -676,6 +681,7 @@ impl AccountBrief {
             login_type: AccountLoginType::StandaloneManual, // 默认为仅库内，由 AccountManager 设置
             restart_after_refresh_override: account.restart_after_refresh_override,
             platform: account.platform,
+            doubao_quota: account.doubao_snapshot.clone(),
         }
     }
 }

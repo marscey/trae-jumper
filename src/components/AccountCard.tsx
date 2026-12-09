@@ -123,6 +123,14 @@ export function AccountCard({ account, usage, credits, doubaoQuota, creditsLoadi
     return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
 
+  // 完整格式：yyyy-MM-dd HH:mm（用于豆包 cookie 续签时间）
+  const formatFull = (timestamp: number) => {
+    if (!timestamp) return "-";
+    const d = new Date(timestamp * 1000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
   // 计算日期距今天数（负值表示已过期）
   const getDaysLeft = (timestamp: number): number => {
     if (!timestamp) return Number.MAX_SAFE_INTEGER; // 永久/未知视为安全
@@ -229,6 +237,12 @@ export function AccountCard({ account, usage, credits, doubaoQuota, creditsLoadi
     ? Math.max(0, Number(doubaoNearestExpiry.total_amount) - Number(doubaoNearestExpiry.used_amount))
     : 0;
   const doubaoBarColor = doubaoAgg ? getUsageColor(doubaoAgg.pct) : "var(--success)";
+  // 豆包最后到期 = 所有额度包中最晚的 end_time_ms
+  const doubaoLastExpiryMs = (() => {
+    if (!isDoubao || !doubaoQuota) return 0;
+    const ends = doubaoQuota.packages.map((p) => p.end_time_ms || 0).filter((v) => v > 0);
+    return ends.length ? Math.max(...ends) : 0;
+  })();
 
   const { totalUsed, totalLimit, totalLeft, usagePercent } = isCredits
     ? (() => {
@@ -524,18 +538,28 @@ export function AccountCard({ account, usage, credits, doubaoQuota, creditsLoadi
 
       <div className="card-meta">
         {isDoubao ? (
-          doubaoNearestExpiry?.end_time_ms ? (
-            <span className="meta-item" title={doubaoNearestExpiry.display_name || "最近到期额度包"}>
-              <span className="credit-number">{formatQuota(doubaoNearestLeft)}</span>
-              额度将于
-              <span className={getExpiryClass(Math.floor(doubaoNearestExpiry.end_time_ms! / 1000))}>
-                {formatDateOnly(Math.floor(doubaoNearestExpiry.end_time_ms! / 1000))}
+          <>
+            {doubaoNearestExpiry?.end_time_ms ? (
+              <span className="meta-item" title={doubaoNearestExpiry.display_name || "最近到期额度包"}>
+                <span className="credit-number">{formatQuota(doubaoNearestLeft)}</span>
+                额度将于
+                <span className={getExpiryClass(Math.floor(doubaoNearestExpiry.end_time_ms! / 1000))}>
+                  {formatFull(Math.floor(doubaoNearestExpiry.end_time_ms! / 1000))}
+                </span>
+                到期，最后到期：
+                <span>
+                  {doubaoLastExpiryMs > 0 ? formatDateOnly(Math.floor(doubaoLastExpiryMs / 1000)) : "-"}
+                </span>
               </span>
-              到期
+            ) : (
+              <span className="meta-item">暂无额度包</span>
+            )}
+            <span className="meta-item-sep">|</span>
+            <span className="meta-item" title="cookies 上次续签时间">
+              cookie 续签于{" "}
+              <span>{cookieRenewalTime ? formatFull(cookieRenewalTime) : "尚未续签"}</span>
             </span>
-          ) : (
-            <span className="meta-item">暂无额度包</span>
-          )
+          </>
         ) : (
           <>
         {isCredits && expiryInfo ? (

@@ -164,7 +164,7 @@ impl AccountManager {
                                 fallback_account.oauth_machine_id = oauth_machine_id.clone();
                                 fallback_account.oauth_host = oauth_host.clone();
 
-                                let already_exists = self.store.accounts.iter().any(|a| a.user_id == fallback_account.user_id);
+                                let already_exists = self.store.accounts.iter().any(|a| a.user_id == fallback_account.user_id && a.platform == fallback_account.platform);
                                 if already_exists {
                                     true
                                 } else {
@@ -228,7 +228,8 @@ impl AccountManager {
             // 顺序：先恢复 OAuth 凭证（决定账号类型），再按凭证修正 login_source
             // （因为 add_account_by_token / add_account 只负责打基础凭证，来源和 OAuth 链需要额外恢复）
             if !exported_user_id.is_empty() {
-                if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.user_id == exported_user_id) {
+                // 唯一键为 (platform, user_id)：只回填同平台同 user_id 的账号，避免同 user_id 跨平台串号
+                if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.user_id == exported_user_id && a.platform == exported_platform) {
                     if !exported_name.is_empty() {
                         acc.name = exported_name.clone();
                     }

@@ -1,13 +1,70 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import * as api from "../api";
-import type { AccountBrief, AccountWithUsage, CheckinAllStatusItem, CheckinConfig, DoubaoCheckinView } from "../types";
+import type { AccountBrief, AccountWithUsage, CheckinConfig } from "../types";
 
 /**
  * 账号数据状态中枢：列表加载 / 积分懒加载 / 签到状态后台加载 / 局部刷新，
  * 以及启动初始化（Tauri 就绪 → 续签 → 加载）、token-refreshed 事件监听、
  * 自动刷新定时器（读取后端配置，动态启停）。
  */
+/**
+ * TRAE 签到状态本地缓存。
+ *
+ * 背景：`/trae/api/v2/ug/checkin_credits/status` 虽然是只读状态接口，
+ * 但历史上每次自动刷新（默认 10 分钟）都会对每个受管账号轮询一次，
+ * 一天约 144 轮 × N 账号的高频自动化请求容易被服务端风控标记。
+ *
+ * 现在改为「按自然日缓存」：每个账号每天最多查询一次，
+ * 其余时刻直接使用本地缓存渲染「已签到 / 待签到」徽章；
+ * 手动签到、手动刷新时才强制重新查询。
+ */
+const TRAE_CHECKIN_CACHE_KEY = "tj.trae_checkin_status_cache.v1";
+
+interface TraeCheckinCacheEntry {
+  /** 缓存所属的本地自然日（YYYY-MM-DD） */
+  date: string;
+  /** 签到状态（与 CheckinStatusResult 同构） */
+  status: { code: number; message: string; checked_in: boolean; credits: number; enable: boolean };
+}
+
+function todayLocalDate(): string {
+  const d = new Date();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+function readTraeCheckinCache(): Record<string, TraeCheckinCacheEntry> {
+  try {
+    const raw = localStorage.getItem(TRAE_CHECKIN_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, TraeCheckinCacheEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeTraeCheckinCache(cache: Record<string, TraeCheckinCacheEntry>): void {
+  try {
+    localStorage.setItem(TRAE_CHECKIN_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // localStorage 不可用时静默降级为内存态
+  }
+}
+
+/**
+ * 手动签到成功后写入当日缓存，避免当日刷新时再次发起签到状态查询。
+ * （供 useCheckinActions 在签到成功/已签到时调用）
+ */
+export function recordTraeCheckinStatus(
+  accountId: string,
+  status: TraeCheckinCacheEntry["status"]
+): void {
+  const cache = readTraeCheckinCache();
+  cache[accountId] = { date: todayLocalDate(), status };
+  writeTraeCheckinCache(cache);
+}
+
 export function useAccountsData() {
   const [accounts, setAccounts] = useState<AccountWithUsage[]>([]);
   // 正在加载积分数据的账号 ID 集合（用于占位 loading UI）
@@ -32,66 +89,69 @@ export function useAccountsData() {
     }
   }, []);
 
-  // 独立后台加载签到状态（与积分解耦，失败静默，不阻塞主流程）
-  const loadCheckinStatuses = useCallback(async (): Promise<void> => {
-    try {
-      const statuses = await api.checkinStatusAll();
-      const statusMap = new Map<string, CheckinAllStatusItem>();
-      for (const s of statuses) {
-        statusMap.set(s.account_id, s);
+  // 加载 TRAE 签到状态：按自然日缓存，每个账号每天最多查询一次。
+  // force=true（手动刷新/签到后）时忽略缓存重新查询。
+  const loadCheckinStatuses = useCallback(async (list: AccountBrief[], force = false): Promise<void> => {
+    const today = todayLocalDate();
+    const cache = readTraeCheckinCache();
+
+    const traeAccounts = list.filter((a) => a.platform !== "doubao");
+    const stale = traeAccounts.filter((a) => force || cache[a.id]?.date !== today);
+
+    if (stale.length > 0) {
+      for (const account of stale) {
+        try {
+          const s = await api.checkinStatus(account.id);
+          cache[account.id] = {
+            date: today,
+            status: {
+              code: s.code,
+              message: s.message,
+              checked_in: s.checked_in,
+              credits: s.credits,
+              enable: s.enable,
+            },
+          };
+        } catch (err) {
+          // 单账号失败不阻断其他账号，也不写入缓存（下次刷新重试）
+          console.warn(`[WARN] 查询签到状态失败 ${account.name}:`, err);
+        }
       }
-      setAccounts((prev) =>
-        prev.map((account) => {
-          const s = statusMap.get(account.id);
-          return s
-            ? {
-                ...account,
-                checkin_status: {
-                  code: s.code,
-                  message: s.message,
-                  checked_in: s.checked_in,
-                  credits: s.credits,
-                  enable: s.enable,
-                },
-              }
-            : account;
-        })
-      );
-    } catch (err) {
-      console.warn("[WARN] 批量查询签到状态失败:", err);
+      writeTraeCheckinCache(cache);
     }
+
+    // 应用缓存（含本次新写入的）到列表
+    setAccounts((prev) =>
+      prev.map((account) => {
+        const entry = cache[account.id];
+        if (!entry || entry.date !== today) return account;
+        return { ...account, checkin_status: entry.status };
+      })
+    );
   }, []);
 
-  // 豆包签到状态后台加载（批量查询所有豆包账号，失败静默）
-  const loadDoubaoCheckinStatuses = useCallback(async (): Promise<void> => {
-    try {
-      const results = await api.doubaoCheckinStatusAll();
-      const statusMap = new Map<string, DoubaoCheckinView | null>();
-      for (const [accountId, view] of results) {
-        statusMap.set(accountId, view);
+  // 豆包签到状态：仅在应用启动 / 右键"刷新数据"时请求一次（D10 query 即 claim），
+  // 不做自动轮询，避免被服务端误判为自动化刷签到。
+  const loadDoubaoCheckinStatuses = useCallback(async (list: AccountBrief[]): Promise<void> => {
+    const doubaoAccounts = list.filter((a) => a.platform === "doubao");
+    for (const account of doubaoAccounts) {
+      try {
+        const view = await api.doubaoCheckinStatus(account.id);
+        setAccounts((prev) =>
+          prev.map((a) => (a.id === account.id ? { ...a, doubao_checkin: view } : a))
+        );
+      } catch (err) {
+        console.warn(`[WARN] 豆包签到状态请求失败 ${account.name}:`, err);
       }
-      setAccounts((prev) =>
-        prev.map((account) => ({
-          ...account,
-          doubao_checkin: account.platform === "doubao"
-            ? (statusMap.has(account.id) ? statusMap.get(account.id) : account.doubao_checkin)
-            : account.doubao_checkin,
-        }))
-      );
-    } catch (err) {
-      console.warn("[WARN] 批量查询豆包签到状态失败:", err);
     }
   }, []);
 
   // 按平台加载额度：豆包走 D2 概览；Trae 走积分接口（非计费回退旧配额）
   const loadAccountQuota = useCallback(async (account: AccountBrief, index: number) => {
     if (account.platform === "doubao") {
-      const quota = await api
-        .getDoubaoQuota(account.id)
-        .catch((err) => { markTokenExpired(account.id, err); return null; });
-      setAccounts((prev) =>
-        prev.map((a, i) => (i === index ? { ...a, doubao_quota: quota } : a))
-      );
+      // ⚠️ 豆包自动轮询已暂停（排查服务端风控）：不再自动请求 D2/D3。
+      // 直接使用后端投影的持久化快照（AccountBrief.doubao_quota ← Account.doubao_snapshot），
+      // 仅在用户手动签到/读取时通过独立入口请求豆包接口。
       return;
     }
 
@@ -143,10 +203,10 @@ export function useAccountsData() {
         );
       }
 
-      // 签到状态独立后台并行加载，与积分解耦、不阻塞积分显示
-      loadCheckinStatuses().catch(() => {});
-      // 豆包签到状态独立后台并行加载
-      loadDoubaoCheckinStatuses().catch(() => {});
+      // 签到状态独立后台加载（按自然日缓存，每个账号每天最多查询一次）
+      loadCheckinStatuses(list).catch(() => {});
+      // 豆包：启动时请求一次签到状态（不轮询）
+      loadDoubaoCheckinStatuses(list).catch(() => {});
     } catch (err: any) {
       console.error("[ERROR] loadAccounts failed:", err);
       if (retries > 0) {
@@ -188,14 +248,13 @@ export function useAccountsData() {
         })
       );
 
-      // 签到状态后台加载
-      loadCheckinStatuses().catch(() => {});
-      // 豆包签到状态后台加载
-      loadDoubaoCheckinStatuses().catch(() => {});
+      // 签到状态后台加载（按自然日缓存，每个账号每天最多查询一次）
+      loadCheckinStatuses(list).catch(() => {});
+      // ⚠️ 豆包签到状态自动查询已暂停（该接口即 claim，高频轮询会触发风控）
     } catch (err) {
       console.warn("[WARN] 局部刷新失败:", err);
     }
-  }, [loadCheckinStatuses, loadDoubaoCheckinStatuses, loadAccountQuota, markTokenExpired]);
+  }, [loadCheckinStatuses, loadAccountQuota, markTokenExpired]);
 
   // 初始化加载：等待 Tauri 就绪后加载账号
   // 顺序：等待 Tauri → 续签 Token（含客户端同步）→ 加载账号

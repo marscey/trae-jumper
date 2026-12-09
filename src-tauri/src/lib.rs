@@ -665,7 +665,11 @@ async fn sync_current_account(state: State<'_, AppState>) -> Result<Option<Accou
 fn init_logging() {
     // macOS 惯例: ~/Library/Logs/{app}/（Console.app 默认可见）
     // Windows 惯例: %LOCALAPPDATA%\{app}\logs\
-    let log_dir: PathBuf = {
+    // 排查期支持：TJ_LOG_DIR 环境变量可覆盖日志目录（默认行为不变），
+    // 便于在 ~/Library 日志文件被系统 unlink 时把日志引到可读位置观测。
+    let log_dir: PathBuf = if let Ok(dir) = std::env::var("TJ_LOG_DIR") {
+        PathBuf::from(dir)
+    } else {
         let base = directories::BaseDirs::new()
             .map(|b| b.home_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from("."));

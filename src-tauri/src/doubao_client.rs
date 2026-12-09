@@ -325,24 +325,32 @@ fn read_from_db(db: &std::path::Path, key: &[u8]) -> Result<ClientLogin> {
 }
 
 /// 从钥匙串读取豆包客户端 Safe Storage 密钥，PBKDF2-HMAC-SHA1 派生 AES-128 密钥。
+///
+/// 注意：豆包桌面客户端的 Cookie 是用钥匙串项 **「Doubao Browser Safe Storage」** 加密的，
+/// 而不是网页/旧版的「Doubao Safe Storage」。读取时必须以客户端项优先，否则解密全部失败，
+/// 表现为「无 doubao.com 域 Cookie / 客户端未登录」。
 #[cfg(target_os = "macos")]
 fn keychain_key() -> Result<Vec<u8>> {
-    let output = std::process::Command::new("security")
-        .args(["find-generic-password", "-s", "Doubao Safe Storage", "-w"])
-        .output()
-        .map_err(|e| anyhow!("调用 security 失败: {e}"))?;
-    if !output.status.success() {
-        return Err(anyhow!(
-            "未读取到钥匙串项「Doubao Safe Storage」，请确认豆包客户端已安装并登录"
-        ));
+    let services = ["Doubao Browser Safe Storage", "Doubao Safe Storage"];
+    for svc in services {
+        let output = match std::process::Command::new("security")
+            .args(["find-generic-password", "-s", svc, "-w"])
+            .output()
+        {
+            Ok(o) if o.status.success() => o,
+            _ => continue,
+        };
+        let pw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if pw.is_empty() {
+            continue;
+        }
+        let mut key = [0u8; 16];
+        pbkdf2::pbkdf2_hmac::<sha1::Sha1>(pw.as_bytes(), b"saltysalt", 1003, &mut key);
+        return Ok(key.to_vec());
     }
-    let pw = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if pw.is_empty() {
-        return Err(anyhow!("钥匙串密钥为空"));
-    }
-    let mut key = [0u8; 16];
-    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(pw.as_bytes(), b"saltysalt", 1003, &mut key);
-    Ok(key.to_vec())
+    Err(anyhow!(
+        "未读取到钥匙串项「Doubao Browser Safe Storage / Doubao Safe Storage」，请确认豆包客户端已安装并登录"
+    ))
 }
 
 /// 解密 Chromium v10/v11 Cookie 值。

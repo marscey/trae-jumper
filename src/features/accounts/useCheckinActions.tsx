@@ -5,6 +5,7 @@ import type { AddToastFn } from "../../hooks/useToast";
 import type { ConfirmModalState, InfoModalState } from "../../hooks/useAppModals";
 import type { SetStateFn } from "./types";
 import HeaderRow from "../../components/HeaderRow";
+import { recordTraeCheckinStatus } from "../../hooks/useAccountsData";
 
 interface UseCheckinActionsParams {
   accounts: AccountWithUsage[];
@@ -59,6 +60,7 @@ export function useCheckinActions({
         setAccounts((prev) =>
           prev.map((a) => a.id === accountId ? { ...a, checkin_status: status } : a)
         );
+        recordTraeCheckinStatus(accountId, status);
         return;
       }
     } catch (e) {
@@ -71,11 +73,13 @@ export function useCheckinActions({
       if (result.code === 0) {
         addToast("success", `${account.email || account.name} 签到成功！+200 积分`);
         // 更新本地状态为已签到
+        const checkedStatus = { code: 0, message: "success", checked_in: true, credits: 200, enable: true };
         setAccounts((prev) =>
           prev.map((a) => a.id === accountId
-            ? { ...a, checkin_status: { code: 0, message: "success", checked_in: true, credits: 200, enable: true } }
+            ? { ...a, checkin_status: checkedStatus }
             : a)
         );
+        recordTraeCheckinStatus(accountId, checkedStatus);
         // 刷新一下账号积分汇总（签到后 +200 体现出来）
         refreshAccount(accountId).catch(() => {});
       } else {
@@ -225,6 +229,10 @@ export function useCheckinActions({
                 : a
             )
           );
+          // 写入当日缓存，避免当日刷新再次请求签到状态接口
+          for (const id of updated.keys()) {
+            recordTraeCheckinStatus(id, { code: 0, message: "success", checked_in: true, credits: 200, enable: true });
+          }
         }
         // 刷新积分
         try {
@@ -271,18 +279,21 @@ export function useCheckinActions({
           const s = await api.checkinStatus(id);
           if (s.code === 0 && s.checked_in) {
             skip++;
+            recordTraeCheckinStatus(id, s);
             continue;
           }
           const r = await api.checkin(id);
           if (r.code === 0) {
             ok++;
             // 签到成功 → 本地立即标记 checked_in=true，而不是把签到前 status 写回
+            const checkedStatus = { code: 0, message: "success", checked_in: true, credits: 200, enable: true };
             setAccounts((prev) =>
               prev.map((a) => a.id === id ? {
                 ...a,
-                checkin_status: { code: 0, message: "success", checked_in: true, credits: 200, enable: true },
+                checkin_status: checkedStatus,
               } : a)
             );
+            recordTraeCheckinStatus(id, checkedStatus);
             await refreshAccount(id).catch(() => {});
           } else {
             fail++;

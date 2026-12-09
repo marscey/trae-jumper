@@ -93,12 +93,12 @@ impl AccountManager {
         // 获取用户信息
         let user_info = client.get_user_info().await?;
 
-        // 检查是否已存在
+        // 检查是否已存在（仅比较同平台，避免与同 user_id 的豆包账号误判冲突）
         if self
             .store
             .accounts
             .iter()
-            .any(|a| a.user_id == token_result.user_id)
+            .any(|a| a.user_id == token_result.user_id && a.platform == AccountPlatform::Trae)
         {
             return Err(anyhow!("该账号已存在"));
         }
@@ -142,12 +142,12 @@ impl AccountManager {
         // 通过 Token 获取用户信息
         let user_info = client.get_user_info_by_token().await?;
 
-        // 检查是否已存在
+        // 检查是否已存在（仅比较同平台，避免与同 user_id 的豆包账号误判冲突）
         if self
             .store
             .accounts
             .iter()
-            .any(|a| a.user_id == user_info.user_id)
+            .any(|a| a.user_id == user_info.user_id && a.platform == AccountPlatform::Trae)
         {
             return Err(anyhow!("该账号已存在"));
         }

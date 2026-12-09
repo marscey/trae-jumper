@@ -15,46 +15,33 @@ async fn fetch_quota_view(client: &DoubaoApiClient) -> Result<DoubaoQuotaView> {
     Ok(view)
 }
 
-/// 判断是否为豆包网关的“系统错误”（710010702）。
-/// 实测：网页端 Cookie 调客户端专属活动接口恒定返回该码。
-fn is_doubao_system_error(e: &anyhow::Error) -> bool {
-    let s = e.to_string();
-    s.contains("710010702") || s.contains("系统错误")
-}
-
-/// 带客户端登录态回退的签到调用。
+/// 豆包签到：直接使用账号自身 Cookie（TJ 自管理，不依赖豆包客户端登录态）。
 ///
-/// 1. 先用账号自身 Cookie 调 D10；
-/// 2. 若返回 710010702（签到活动仅对桌面客户端登录态开放），
-///    读取本机豆包客户端登录态；
-/// 3. **仅当客户端登录账号 user_id 与账号一致**时才改用客户端 Cookie 重试，
-///    避免给不同账号错签。
+/// 账号 Cookie 应通过「从豆包客户端导入」获得（含 `msToken` / `tt_scid` 的完整客户端登录态），
+/// 导入后由 TJ 自行管理，不再与豆包客户端的当前登录账号绑定。
+/// 若服务端返回 `710010702`，通常是账号风控/活动资格限制，直接如实返回。
 async fn checkin_with_fallback(account: &Account) -> Result<crate::api::doubao_types::DoubaoCheckinData> {
+    println!(
+        "[DEBUG][doubao-checkin] 开始签到: account='{}' user_id='{}' cookie_len={}",
+        account.name, account.user_id, account.cookies.len()
+    );
     let client = DoubaoApiClient::new(&account.cookies)?;
-    let first = client.checkin().await;
-    let err = match first {
-        Ok(data) => return Ok(data),
-        Err(e) => e,
-    };
-    if !is_doubao_system_error(&err) {
-        return Err(err);
+    match client.checkin().await {
+        Ok(data) => {
+            println!(
+                "[DEBUG][doubao-checkin] 签到成功: account='{}'",
+                account.name
+            );
+            Ok(data)
+        }
+        Err(e) => {
+            println!(
+                "[WARN][doubao-checkin] 签到失败: account='{}' err={}",
+                account.name, e
+            );
+            Err(e)
+        }
     }
-
-    let login = crate::doubao_client::read_client_login().map_err(|ce| {
-        anyhow!(
-            "豆包签到活动仅对桌面客户端登录账号开放；本机未读取到豆包客户端登录态（{ce}）"
-        )
-    })?;
-    if login.user_id != account.user_id {
-        return Err(anyhow!(
-            "豆包签到活动仅对桌面客户端登录账号开放：当前账号 user_id={} 不是本机豆包客户端登录账号（{}）。请用「从豆包客户端导入」添加该账号。",
-            account.user_id,
-            login.user_id
-        ));
-    }
-
-    println!("[INFO] 豆包签到回退到客户端登录态: account='{}'", account.name);
-    DoubaoApiClient::new(&login.cookies)?.checkin().await
 }
 
 impl AccountManager {

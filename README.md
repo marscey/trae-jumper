@@ -29,10 +29,10 @@ TraeJumper 是一款面向 TRAE 系列 IDE 用户的多账号管理桌面工具�
 
 - **双账号体系**：同时支持 **TRAE 系列**（CN / Work / 国际版）与 **豆包（Doubao）** 桌面客户端账号，Tab 切换独立管理、批量操作仅作用于当前平台
 - **TRAE 账号添加方式**：内嵌 WebView 无痕登录（HttpOnly Cookies 自动捕获用于续签）/ OAuth Native 授权（EC P-256 + PKCE，ExchangeToken 签发 14 天 access\_token + 180 天 refresh\_token）/ 手动 Token
-- **豆包账号添加方式**：**从豆包客户端读取**（推荐，自动解密 macOS 豆包 Chromium Profile Cookies DB，首次需授权系统钥匙串，后续缓存密钥）/ 手动粘贴 Cookie 串
+- **豆包账号添加方式**：**从豆包客户端读取**（推荐，一键导入客户端登录态）/ 手动粘贴 Cookie 串
 - **一键切换 TRAE 账号**：自动关闭客户端 → 清除旧登录态 → 写入新账号 → 重新打开；切换前 entitlement 校验 Token 有效性，死 Token 自动 cookies 续签；跨客户端冲突检测（防止互踢顶号，可 force 强制切换）
 - **登录来源打标**：账号卡片显示来源标签（TRAE 客户端读取 / 豆包客户端读取 / OAuth 授权 / WebView 登录 / 手动 Token | Cookie）
-- **批量操作**：选中多个账号后批量刷新、批量签到、批量删除，选中优先（未选=全量，已选=交集）；Tab 切换自动清空跨 Tab 选中集
+- **批量操作**：选中多个账号后批量刷新、批量签到、批量删除，选中优先（未选=当前平台全量，已选=交集）；Tab 切换自动清空跨 Tab 选中集；**批量刷新/签到仅作用于当前 Tab 平台，批量签到前二次确认并显示实际待签数量**
 
 **Token 生命周期管理**
 
@@ -47,7 +47,7 @@ TraeJumper 是一款面向 TRAE 系列 IDE 用户的多账号管理桌面工具�
 **签到系统（TRAE + 豆包）**
 
 - **TRAE 签到**：虚拟设备档案（session-id / market-user-id / device-id / device-brand）模拟独立设备每日签到；设备 ID 双策略 + 风控自愈（自动检测并重生非法 device-id）
-- **豆包签到**：D10 `/alice/ug/campaign/landing/checkin/` 端点（幂等）；Cookie 过期返回 710010702 系统错误时**自动回退豆包客户端登录态**（强制校验 user\_id 防串号）
+- **豆包签到**：使用账号自身登录态每日签到（导入后由 TJ 自管理，不依赖豆包客户端当前登录账号）；应用启动或手动刷新时按需触发
 - 批量签到带账号专属随机延迟防风控；自动签到（默认 22:00）防跨零点 + 内存去重；签到期间全屏 loading 遮罩
 
 **使用量监控**
@@ -169,13 +169,13 @@ npm run version:sync          # 改 package.json 后同步
 **TRAE 账号**
 
 - **OAuth Native 授权（推荐）**：添加账号 → **TRAE Tab** → **OAuth 授权** tab → 内嵌 TRAE 官方授权页 → ExchangeToken 签发 14 天 access\_token + 180 天 refresh\_token（loading 中转页覆盖远程连接白屏）
-- **TRAE 客户端读取**：TRAE 客户端已登录目标账号 → 从 storage.json 解密读取（含 AES-128-CBC + SHA-512 解密）
+- **TRAE 客户端读取**：TRAE 客户端已登录目标账号 → 从客户端一键读取登录态
 - **WebView 登录（旧）**：内嵌无痕隔离会话浏览器 → 完整捕获 JWT Token + HttpOnly Cookies
 - **手动 Token**：F12 → Application → Local Storage → 复制 `iCubeAuthInfo` 的 token 值
 
 **豆包账号**
 
-- **从豆包客户端读取（推荐）**：添加账号 → **豆包 Tab** → **从豆包客户端读取**（自动解密 macOS 豆包 Chromium Profile Cookies DB：PBKDF2-HMAC-SHA1 → AES-128-CBC → 剥离 Chrome v24+ SHA256 前缀 → 匹配 sessionid → user\_id；首次需授权系统钥匙串「始终允许」，密钥缓存到本地后不再弹窗）
+- **从豆包客户端读取（推荐）**：添加账号 → **豆包 Tab** → **从豆包客户端读取**，一键导入豆包客户端当前登录账号（首次需按系统提示授权访问）
 - **手动粘贴 Cookie**：登录豆包网页版 → F12 → Application → Cookies → 复制完整 cookie 串
 
 **获取 Token 的方法：**
@@ -211,7 +211,7 @@ npm run version:sync          # 改 package.json 后同步
 **方式 B — 从客户端读取更新**
 
 1. 确保 Trae 客户端已登录目标账号
-2. 点击 **从客户端读取更新**，自动解密读取 storage.json 中的登录态
+2. 点击 **从客户端读取更新**，自动读取客户端登录态
 
 **方式 C — 浏览器登录更新（旧）**
 
@@ -299,11 +299,11 @@ sudo xattr -rd com.apple.quarantine /Applications/TraeJumper.app
 
 ### macOS 首次读取豆包客户端 Cookie 弹钥匙串授权
 
-第一次点击「从豆包客户端读取」时，系统会弹窗："TraeJumper 想要访问'Doubao Safe Storage'中存储的信息"。请点 **始终允许**，密钥会被缓存到本地，后续不再弹窗。
+第一次点击「从豆包客户端读取」时，系统会弹窗请求授权访问豆包客户端的数据。请点 **始终允许**，后续不再弹窗。
 
-### 豆包签到返回 `710010702 系统错误`
+### 豆包签到失败（提示系统错误）
 
-这是豆包服务端风控——签到活动仅对**豆包桌面客户端登录态**开放，网页端 Cookie 恒定返回此错误。TraeJumper 已内置自动回退逻辑：账号 Cookie 过期返回 710010702 时，自动读取本机豆包客户端登录态重试（无需手动操作）。如果仍失败，确认豆包客户端已登录该账号。
+通常为豆包服务端的账号维度和频率限制。建议等待一段时间（数小时至数天）后再试，或避免频繁请求。TraeJumper 已避免高频轮询签到接口，以减少触发限制的可能。
 
 ### 切换 TRAE 账号后客户端自动登出
 
@@ -324,7 +324,7 @@ ExchangeToken 签发新 RefreshToken 时旧的**立即失效**（OAuth 标准一
 - **前端**：React 19 / TypeScript / Vite 7 / Recharts 3 / lucide-react
 - **后端**：Tauri 2 / Rust / Tokio / Reqwest / Serde / PBKDF2
 - **加密**：AES-128-CBC + SHA-512 + PBKDF2-HMAC-SHA1
-- **macOS 集成**：Chromium Cookies 解密（安全钥匙串 → PBKDF2 → AES-128-CBC → v24+ SHA256 前缀剥离）
+- **macOS 集成**：Chromium Cookie 本地读取（系统钥匙串授权）
 - **平台**：Windows（NSIS/MSI）、macOS（DMG）
 - **自动更新**：Tauri Updater 2 + Ed25519 签名校验
 
@@ -344,7 +344,7 @@ trae-jumper/
 │   ├── src/
 │   │   ├── account/         # 账号管理核心
 │   │   │   ├── account_manager.rs  # AccountManager：切换、续签、签到、存储、让位逻辑
-│   │   │   ├── doubao.rs           # DoubaoManager：导入客户端登录态、签到 fallback、user_id 防串号
+│   │   │   ├── doubao.rs           # DoubaoManager：导入客户端登录态、签到（账号自身 Cookie）
 │   │   │   ├── types.rs            # Account / AccountBrief / CheckinDeviceProfile / Doubao 类型
 │   │   │   └── mod.rs
 │   │   ├── api/             # API 客户端
@@ -353,7 +353,7 @@ trae-jumper/
 │   │   │   ├── doubao_types.rs     # 豆包 API 响应类型
 │   │   │   ├── types.rs            # TRAE API 响应类型
 │   │   │   └── mod.rs
-│   │   ├── doubao_client.rs # macOS 豆包客户端 Chromium Cookie 解密链路
+│   │   ├── doubao_client.rs # macOS 豆包客户端登录态读取
 │   │   ├── crypto.rs        # 加密解密（AES-128-CBC + SHA-512，兼容 TRAE storage.json）
 │   │   ├── trae_app.rs      # 应用变体管理（CN / WORK / 国际版，端点、bundle path、key 格式）
 │   │   ├── machine.rs       # 机器码 + 进程检测（ps / osascript / registry）
@@ -373,27 +373,25 @@ trae-jumper/
 
 ## 📋 更新日志
 
-### v1.0.4（2026-11-23）— 豆包账号体系 + 设置页重构 + OAuth 详情刷新
+### v1.0.4（2026-12-09）— 豆包账号体系 + 设置页重构 + 签到风控优化
 
 [完整 Release Notes →](notes/RELEASE_NOTES_v1.0.4.md)
 
 **✨ 新功能**
 
-- **豆包（Doubao）账号完整支持**：独立 `platform="doubao"` 账号类型；macOS 客户端 Chromium Cookie DB 解密读取（PBKDF2-HMAC-SHA1 → AES-128-CBC → Chrome v24+ SHA256 前缀剥离）；豆包 API 客户端（账号信息 / D10 签到 / 额度查询）；签到 Cookie 过期自动回退客户端登录态（强制校验 user\_id 防串号）
+- **豆包（Doubao）账号支持**：新增豆包桌面客户端账号管理；支持从客户端一键导入、额度查询、每日签到
 - **账号管理平台隔离**：TRAE / 豆包 Tab 切换独立管理；批量操作（全选/刷新/签到）仅作用于当前平台；选中优先策略
 - **设置页重构**：Section 按归属标注（TRAE 账号专属 / 所有账号）；通用置顶，TRAE 客户端 + 续签紧随
 - **自动更新重构**：侧边栏版本号入口 + 更新弹窗（版本差异 + Release Notes + 下载进度）
 - **TRAE 账号详情刷新**：OAuth 三路策略自动选择最优路径
 
-**🔧 关键问题修复（含 Code Review 10 项）**
+**🔧 问题修复**
 
-- `handleBatchRefresh` deps 缺 platformFilter / first\_uid 回退串号 / prod println! cfg guard / multi\_sids percent-encode 分隔符解析链 / Cookie header 控制字符过滤 / Doubao Safe Storage 缓存密钥
-
-**技术细节**
-
-- Profile 选择：Local State `last_used` 优先，fallback 按 `active_time` 降序
-- multi\_sids 解析：**先 decode 整个值再 split**（所有分隔符都 percent-encoded）
-- 6 新增文件 / 34 修改文件 / +4622 / -551 行
+- 提升豆包客户端登录态导入成功率
+- 优化签到触发时机：改为应用启动 / 手动刷新时按需请求，不再高频轮询
+- 豆包 Tab 批量刷新改走豆包额度接口
+- 批量签到增加范围二次确认，并修正进度显示数量
+- 豆包卡片展示 Cookie 续签时间与额度到期信息
 
 ### v1.0.0（2026-10-15）— OAuth Native 授权 + UX 全面打磨 🎊
 

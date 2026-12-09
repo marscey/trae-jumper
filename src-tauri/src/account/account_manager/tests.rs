@@ -314,3 +314,63 @@
         let _ = std::fs::remove_dir_all(&temp_dir);
         println!("[TEST] 完整集成测试通过！所有3个账号名称、region、头像均正确！");
     }
+
+    /// 回归测试：同一 user_id 在豆包 / TRAE 两个平台共存时，
+    /// 导入 TRAE 账号不得覆盖同 user_id 的豆包账号（唯一键应为 platform + user_id）
+    #[tokio::test]
+    async fn test_import_same_user_id_different_platform_not_cross_patch() {
+        let temp_dir = std::env::temp_dir().join("traejumper_test_cross_platform");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let test_path = temp_dir.join("test_accounts.json");
+
+        let mut manager = AccountManager {
+            store: AccountStore::default(),
+            last_auto_checkin_date: None,
+            data_path: test_path.clone(),
+        };
+
+        // 预置一个豆包账号，user_id 与待导入的 TRAE 账号相同
+        let doubao_acc = Account::new_doubao(
+            "豆包账号".to_string(),
+            None,
+            "sessionid=doubao".to_string(),
+            "SHARED_USER_ID".to_string(),
+            None,
+        );
+        manager.store.accounts.push(doubao_acc);
+
+        // 导入一个 TRAE 账号：同 user_id、platform=trae、无 token/cookies（仅触发补丁阶段）
+        let test_json = r#"[
+            {
+                "name": "TRAE账号",
+                "user_id": "SHARED_USER_ID",
+                "platform": "trae",
+                "cookies": "",
+                "jwt_token": ""
+            }
+        ]"#;
+
+        let _ = manager.import_accounts(test_json).await;
+
+        // 断言：豆包账号未被 TRAE 导入覆盖
+        let acc = manager
+            .store
+            .accounts
+            .iter()
+            .find(|a| a.user_id == "SHARED_USER_ID")
+            .expect("豆包账号应仍然存在");
+        assert!(
+            acc.platform == AccountPlatform::Doubao,
+            "豆包账号的 platform 不应被 TRAE 导入覆盖"
+        );
+        assert_eq!(acc.name, "豆包账号", "豆包账号的名称不应被 TRAE 导入覆盖");
+        assert_eq!(
+            manager.store.accounts.len(),
+            1,
+            "不应因同 user_id 的 TRAE 导入而新建或删除账号"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        println!("[TEST] 跨平台同 user_id 导入隔离测试通过！");
+    }

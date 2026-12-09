@@ -82,24 +82,31 @@ impl DoubaoApiClient {
 
     /// 豆包客户端（桌面 App）公共查询参数（aid=582478）。
     ///
-    /// 实测用于 `/alice/ug/campaign/landing/checkin/` 等客户端专属路径。
-    /// 与 `common_query` 的关键差异：aid/real_aid=582478、client_platform=pc_client、
-    /// doubao_device_platform=desktop、channel=mac_official、pc_version/runtime。
+    /// 抓包实测（2026-11-23 Proxyman，Doubao Browser Helper）完整参数列表。
+    /// 关键差异：aid/real_aid=582478、client_platform=pc_client、
+    /// doubao_device_platform=desktop、channel=mac_official、device_id/fp 设备指纹。
     fn client_query() -> Vec<(String, String)> {
         vec![
+            ("aid".to_string(), "582478".to_string()),
+            ("real_aid".to_string(), "582478".to_string()),
             ("version_code".to_string(), "20800".to_string()),
             ("language".to_string(), "zh".to_string()),
             ("device_platform".to_string(), "web".to_string()),
             ("doubao_device_platform".to_string(), "desktop".to_string()),
-            ("aid".to_string(), "582478".to_string()),
-            ("real_aid".to_string(), "582478".to_string()),
+            ("client_platform".to_string(), "pc_client".to_string()),
             ("pkg_type".to_string(), "release_version".to_string()),
             ("region".to_string(), "CN".to_string()),
             ("sys_region".to_string(), "CN".to_string()),
-            ("client_platform".to_string(), "pc_client".to_string()),
             ("channel".to_string(), "mac_official".to_string()),
             ("pc_version".to_string(), "2.37.12".to_string()),
+            ("doubao_pc_version".to_string(), "2.37.12".to_string()),
             ("runtime".to_string(), "web".to_string()),
+            ("runtime_version".to_string(), "3.46.7".to_string()),
+            ("samantha_web".to_string(), "1".to_string()),
+            ("web_platform".to_string(), "desktop".to_string()),
+            ("use-olympus-account".to_string(), "1".to_string()),
+            ("device_id".to_string(), "2341316276080873".to_string()),
+            ("fp".to_string(), "verify_2341316276080873".to_string()),
         ]
     }
 
@@ -127,17 +134,22 @@ impl DoubaoApiClient {
         Ok(headers)
     }
 
-    /// 豆包客户端风格 headers（不带 Origin/Referer，UA 模拟桌面 App）。
+    /// 豆包客户端风格 headers（Chrome 147 + SamanthaDoubao/2.37.12 + agw-js-conv: str）。
     ///
-    /// 用于 `/alice/ug/campaign/landing/*` 等客户端专属路径。
+    /// 抓包实测（2026-11-23 Proxyman）完整 headers。
     fn build_client_headers(&self) -> Result<header::HeaderMap> {
         let mut headers = header::HeaderMap::new();
         headers.insert(header::CONTENT_TYPE, "application/json".parse()?);
         headers.insert(header::ACCEPT, "application/json, text/plain, */*".parse()?);
-        // 客户端 Chromium 的 Origin 不是 www.doubao.com，而是 chrome-extension:// 或不带
-        // 实测客户端签到请求的 Origin 为 null / 不存在
-        headers.insert(header::USER_AGENT, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 Doubao/2.37.12".parse()?);
-        headers.insert(header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9".parse()?);
+        headers.insert(header::ORIGIN, HOST_WWW.parse()?);
+        headers.insert(header::REFERER, format!("{}/", HOST_WWW).parse()?);
+        headers.insert(header::USER_AGENT, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 SamanthaDoubao/2.37.12".parse()?);
+        headers.insert(header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8".parse()?);
+        // AGW 网关需要此 header 确保 JSON 数值正确解析（不做科学计数法转换）
+        headers.insert(
+            header::HeaderName::from_static("agw-js-conv"),
+            header::HeaderValue::from_static("str"),
+        );
         let cookie_value = header::HeaderValue::from_bytes(self.cookies.as_bytes())
             .map_err(|e| anyhow!("Cookie 格式错误: {}", e))?;
         headers.insert(header::COOKIE, cookie_value);

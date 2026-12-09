@@ -653,6 +653,12 @@ impl AccountManager {
         let mut candidates: Vec<(String, String, bool, bool, usize, bool, bool)> = Vec::new();
         let mut skipped_logs: Vec<String> = Vec::new();
         for a in &self.store.accounts {
+            // 豆包账号：纯 Cookie 会话，不参与 Trae Token 续签。
+            // 自动轮询暂停期间，任何豆包网络请求都不得自动发起（含 GetUserToken 尝试），
+            // 避免高频请求被服务端判定为自动化客户端而触发风控标记。
+            if a.platform == AccountPlatform::Doubao {
+                continue;
+            }
             // OAuth Native 账号（含 OAuth 登录后残留 cookies 的情况）完全由
             // step 4 的 ExchangeToken Refresh Flow 覆盖，cookies 扫描不参与：
             // 否则「session超12h」判定会对活跃 OAuth 账号反复写客户端 + kill/relaunch
