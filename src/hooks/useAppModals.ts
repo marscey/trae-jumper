@@ -5,7 +5,8 @@ import type { AccountWithUsage } from "../types";
 export interface ConfirmModalState {
   isOpen: boolean;
   title: string;
-  message: string;
+  /** 支持字符串或自定义 JSX（如带样式的警示块） */
+  message: string | ReactNode;
   type: "danger" | "warning" | "info";
   icon?: string;
   confirmText?: string;

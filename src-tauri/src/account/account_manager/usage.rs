@@ -261,7 +261,8 @@ impl AccountManager {
             return false;
         }
 
-        // 找到账号库中对应账号的 user_id
+        // 找到账号库中对应账号（UID 融合期间 user_id 可能与客户端 userId 不一致，
+        // 用 matches_trae_user 兼容 JWT data.id / businessUid 双标识）
         let acc_user_id = self
             .store
             .accounts
@@ -270,7 +271,13 @@ impl AccountManager {
             .map(|a| a.user_id.clone())
             .unwrap_or_default();
 
-        let matched = !acc_user_id.is_empty() && acc_user_id == login.user_id;
+        let matched = self
+            .store
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .map(|a| a.matches_trae_user(&login.user_id))
+            .unwrap_or(false);
 
         if verbose {
             println!(
@@ -349,6 +356,7 @@ impl AccountManager {
 
         for login in &logins {
             // usertag 匹配 + 记录的 exp 尚未到期 → token 是被顶死的（自然过期不可能早于 exp）
+            // （matches_trae_user 兼容 UID 融合双标识失配）
             let matched_and_preempted = self
                 .store
                 .accounts
@@ -356,7 +364,7 @@ impl AccountManager {
                 .find(|a| a.id == account_id)
                 .map(|a| {
                     !a.user_id.is_empty()
-                        && a.user_id == login.user_id
+                        && a.matches_trae_user(&login.user_id)
                         && a.token_expired_at
                             .as_deref()
                             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())

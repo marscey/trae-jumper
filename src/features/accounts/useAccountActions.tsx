@@ -177,10 +177,21 @@ export function useAccountActions({
       }
     };
 
+    // OAuth 来源账号：凭证与客户端共用票据链，客户端退出登录会作废服务端凭证，
+    // 切换前明确告知，避免用户之后看到「需重新登录」时不知缘由
+    const oauthWarning = account.oauth_enabled
+      ? `注意：该账号通过 OAuth 授权登录。切换后若在 ${clientName} 中退出此账号，其凭证会被服务端作废，届时 TraeJumper 会显示「需重新登录」，重新授权一次即可恢复。`
+      : "";
+
     setConfirmModal({
       isOpen: true,
       title: "切换账号",
-      message: `确定要切换到账号 "${account.email || account.name}" 吗？\n\n系统将自动关闭 ${clientName} 并切换登录信息。`,
+      message: (
+        <>
+          {`确定要切换到账号 "${account.email || account.name}" 吗？\n\n系统将自动关闭 ${clientName} 并切换登录信息。`}
+          {oauthWarning && <div className="confirm-warning-note">⚠️ {oauthWarning}</div>}
+        </>
+      ),
       type: "warning",
       onConfirm: async () => {
         setConfirmModal(null);

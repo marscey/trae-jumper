@@ -153,7 +153,7 @@ impl AccountManager {
             .filter_map(|v| {
                 self.read_client_login(Some(v))
                     .ok()
-                    .filter(|l| !l.user_id.is_empty() && l.user_id == account.user_id)
+                    .filter(|l| !l.user_id.is_empty() && account.matches_trae_user(&l.user_id))
                     .map(|_| v.clone())
             })
             .collect();
@@ -214,11 +214,11 @@ impl AccountManager {
         }
         self.save_store()?;
 
-        // 写入所有活跃客户端的 storage.json
+        // 写入所有活跃客户端的 storage.json（userId 用 JWT data.id，兼容 UID 融合）
         let login_info = crate::machine::TraeLoginInfo {
             token: token_result.token.clone(),
             refresh_token: None,
-            user_id: account.user_id.clone(),
+            user_id: account.client_write_user_id(),
             email: account.email.clone(),
             username: account.name.clone(),
             avatar_url: account.avatar_url.clone(),
@@ -289,9 +289,31 @@ impl AccountManager {
             now, account.name
         );
 
-        let token_result = crate::oauth::exchange_refresh_token(
+        let token_result = match crate::oauth::exchange_refresh_token(
             &variant, api_host, refresh_token, device_id, machine_id, public_key, private_key,
-        ).await.map_err(|e| anyhow!("ExchangeToken 失败: {}", e))?;
+        ).await {
+            Ok(r) => r,
+            Err(e) => {
+                // refresh token 被服务端作废（如用户在客户端退出登录触发撤销）→
+                // 标记需重新登录，避免每次手动续签都重复打同一个 401
+                let err_str = format!("{}", &e);
+                if err_str.contains("20101")
+                    || err_str.to_lowercase().contains("refresh token is invalid")
+                    || err_str.contains("Refresh Token 已失效")
+                {
+                    if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.id == account_id) {
+                        acc.oauth_relogin_required = true;
+                        acc.oauth_refresh_failed_at = Some(chrono::Utc::now().timestamp());
+                    }
+                    let _ = self.save_store();
+                    println!(
+                        "[WARN refresh_client-oauth] 账号 {} 的 refresh_token 已被服务端作废，标记为需重新登录，请通过浏览器重新授权",
+                        account.name
+                    );
+                }
+                return Err(anyhow!("ExchangeToken 失败: {}", e));
+            }
+        };
 
         // 更新本地
         {
@@ -313,14 +335,14 @@ impl AccountManager {
         }
         self.save_store()?;
 
-        // 写客户端（所有活跃变体）
+        // 写客户端（所有活跃变体；matches_trae_user 兼容 UID 融合双标识）
         let active_variants: Vec<crate::trae_app::TraeAppVariant> = crate::trae_app::all_variants()
             .iter()
             .filter(|v| crate::trae_app::is_variant_installed(v))
             .filter_map(|v| {
                 self.read_client_login(Some(v))
                     .ok()
-                    .filter(|l| !l.user_id.is_empty() && l.user_id == account.user_id)
+                    .filter(|l| !l.user_id.is_empty() && account.matches_trae_user(&l.user_id))
                     .map(|_| v.clone())
             })
             .collect();
@@ -332,7 +354,7 @@ impl AccountManager {
         let login_info = crate::machine::TraeLoginInfo {
             token: token_result.access_token.clone(),
             refresh_token: Some(token_result.refresh_token.clone()),
-            user_id: account.user_id.clone(),
+            user_id: account.client_write_user_id(),
             email: account.email.clone(),
             username: account.name.clone(),
             avatar_url: account.avatar_url.clone(),
@@ -584,9 +606,10 @@ impl AccountManager {
                 continue;
             }
             // 账号在任一已安装客户端 usertag 匹配 且 token 已共享给客户端
+            // （matches_trae_user 兼容 UID 融合双标识）
             let client_matched = active_client_logins
                 .iter()
-                .any(|l| l.user_id == a.user_id);
+                .any(|l| a.matches_trae_user(&l.user_id));
             let shared = a.token_shared_with_client;
             if !client_matched || !shared {
                 continue;
@@ -610,7 +633,7 @@ impl AccountManager {
             // 非 self_managed 客户端：正常走续+写（不受此分支影响）。
             let self_managed_active = active_client_logins
                 .iter()
-                .any(|l| l.self_managed && l.user_id == a.user_id);
+                .any(|l| l.self_managed && a.matches_trae_user(&l.user_id));
             let should_yield_to_self_managed = self_managed_active && !shared;
             if should_yield_to_self_managed {
                 continue;
@@ -679,7 +702,7 @@ impl AccountManager {
             // 任一客户端 usertag 匹配该账号（无论会话死活）——"客户端曾登录过"
             let client_matched = active_client_logins
                 .iter()
-                .any(|l| l.user_id == a.user_id);
+                .any(|l| a.matches_trae_user(&l.user_id));
 
             // === 让位逻辑关键修正 ===
             // 只有"客户端独立登录"(!has_been_injected && !shared) 时才让位。
@@ -821,6 +844,11 @@ impl AccountManager {
                 {
                     return false;
                 }
+                // refresh_token 已被服务端作废 → 跳过自动续签（每分钟重试只会
+                // 重复 401 刷屏，需用户重新授权登录后由 oauth_login 重置标记）
+                if a.oauth_relogin_required {
+                    return false;
+                }
                 // 条件 a: access_token 即将过期（2h 内）
                 let exp = a.token_expired_at.as_deref().unwrap_or("None");
                 let will_expire = Self::is_token_expiring_within_hours(a, 2);
@@ -900,13 +928,14 @@ impl AccountManager {
                         .cloned()
                         .unwrap();
                     // 若该账号在某个客户端活跃，把新 token 写回客户端 storage.json
+                    // （matches_trae_user 兼容 UID 融合双标识）
                     let active_variants: Vec<crate::trae_app::TraeAppVariant> = crate::trae_app::all_variants()
                         .iter()
                         .filter(|v| crate::trae_app::is_variant_installed(v))
                         .filter_map(|v| {
                             self.read_client_login(Some(v))
                                 .ok()
-                                .filter(|l| !l.user_id.is_empty() && l.user_id == account_snapshot.user_id)
+                                .filter(|l| !l.user_id.is_empty() && account_snapshot.matches_trae_user(&l.user_id))
                                 .map(|_| v.clone())
                         })
                         .collect();
@@ -914,7 +943,7 @@ impl AccountManager {
                         let login_info = crate::machine::TraeLoginInfo {
                             token: token_result.access_token.clone(),
                             refresh_token: token_result.refresh_token.clone().into(),
-                            user_id: account_snapshot.user_id.clone(),
+                            user_id: account_snapshot.client_write_user_id(),
                             email: account_snapshot.email.clone(),
                             username: account_snapshot.name.clone(),
                             avatar_url: account_snapshot.avatar_url.clone(),
@@ -960,14 +989,23 @@ impl AccountManager {
                         "[{}] [WARN refresh-oauth] OAuth 账号 {}({}) ExchangeToken 失败: {}",
                         now2, a.name, a.id, e
                     );
+                    // refresh token 被服务端作废：错误串兼容三种形态——
+                    // 错误码 "20101"、英文 "refresh token is invalid"（服务端实际返回）、
+                    // 中文 "Refresh Token 已失效"（历史版本）
                     let err_str = format!("{}", e);
-                    if err_str.contains("Refresh Token 已失效") {
+                    let invalid_refresh = err_str.contains("20101")
+                        || err_str.to_lowercase().contains("refresh token is invalid")
+                        || err_str.contains("Refresh Token 已失效");
+                    if invalid_refresh {
                         if let Some(account) = self.store.accounts.iter_mut()
                             .find(|x| x.id == id)
                         {
-                            account.oauth_enabled = false;
+                            // 不再关闭 oauth_enabled（凭证配置仍完整），只标记需重新登录：
+                            // 自动续签跳过 + 前端提示重新授权，重新登录成功后清除
+                            account.oauth_relogin_required = true;
+                            account.oauth_refresh_failed_at = Some(chrono::Utc::now().timestamp());
                             println!(
-                                "[WARN refresh-oauth] 标记账号 {} 为非 OAuth 模式",
+                                "[WARN refresh-oauth] 账号 {} 的 refresh_token 已被服务端作废，标记为需重新登录（停止自动续签）",
                                 a.name
                             );
                             let _ = self.save_store();

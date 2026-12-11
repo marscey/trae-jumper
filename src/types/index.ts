@@ -18,6 +18,8 @@ export interface AccountBrief {
   oauth_enabled: boolean;
   /** OAuth refresh_token 到期时间（RFC3339，约 180 天）；仅 oauth_enabled=true 时有值 */
   oauth_refresh_expired_at: string | null;
+  /** OAuth refresh_token 已被服务端作废（如客户端退出登录触发撤销），需重新授权登录 */
+  oauth_relogin_required: boolean;
   token_expired_at: string | null; // Token 过期时间
   /** 上次通过 cookies 续签 token 的时间戳（秒）。cookies 本身无明确过期时间，需每 12h 续签保持 session */
   last_cookie_renewal_at: number | null;
@@ -65,6 +67,8 @@ export interface Account {
   oauth_refresh_token?: string | null;
   /** OAuth refresh_token 到期时间（RFC3339） */
   oauth_refresh_expired_at?: string | null;
+  /** OAuth refresh_token 已被服务端作废，需重新授权登录 */
+  oauth_relogin_required?: boolean;
   /** 账号所属平台：trae=Trae 系，doubao=豆包 */
   platform?: "trae" | "doubao";
   /** 最近一次拉取的豆包额度快照（仅 doubao 平台） */

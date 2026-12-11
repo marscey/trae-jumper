@@ -2193,6 +2193,7 @@ body {
 }
 
 .mode-tab {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -5362,6 +5363,19 @@ body {
   white-space: pre-line;
 }
 
+/* 确认弹窗内嵌警示块：OAuth 切换风险等需醒目区分的提示 */
+.confirm-warning-note {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(230, 162, 60, 0.12);
+  border: 1px solid rgba(230, 162, 60, 0.4);
+  color: var(--warning, #e6a23c);
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: left;
+}
+
 /* 确认弹窗覆盖层：置于所有其他弹窗（InfoModal / 普通 modal z-index 2000）之上 */
 .confirm-overlay {
   z-index: 3000 !important;
@@ -5435,6 +5449,7 @@ body {
 }
 
 .mode-tab {
+  position: relative;
   flex: 1;
   display: flex;
   align-items: center;
@@ -5475,6 +5490,39 @@ body {
 .mode-tab:disabled {
   cursor: not-allowed;
   opacity: 0.5;
+}
+
+/* 登录方式卡片右上角「推荐」角标（不占独立行） */
+.mode-tab-recommend {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 8px;
+  font-weight: 600;
+  color: var(--color-success, #3ba55d);
+  background: rgba(59, 165, 93, 0.12);
+  border: 1px solid rgba(59, 165, 93, 0.35);
+}
+
+/* 登录方式说明区的统一提示块（信息/警示两种变体） */
+.mode-note {
+  margin: 12px 18px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  background: rgba(14, 165, 233, 0.08);
+  border: 1px solid rgba(14, 165, 233, 0.3);
+  color: var(--accent, #0ea5e9);
+}
+
+.mode-note.warning {
+  background: rgba(230, 162, 60, 0.12);
+  border-color: rgba(230, 162, 60, 0.4);
+  color: var(--warning, #e6a23c);
 }
 
 .mode-tab svg {
