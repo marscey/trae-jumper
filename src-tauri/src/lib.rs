@@ -187,6 +187,15 @@ async fn doubao_import_from_client(state: State<'_, AppState>) -> Result<Account
         .map_err(Into::into)
 }
 
+/// 关闭豆包桌面客户端（Windows 下 Cookies 数据库被独占时，先关闭再读取登录态）
+#[tauri::command]
+async fn doubao_close_client() -> Result<()> {
+    tokio::task::spawn_blocking(crate::doubao_client::close_client)
+        .await
+        .map_err(|e| ApiError { message: format!("关闭豆包客户端任务失败: {e}") })?
+        .map_err(Into::into)
+}
+
 /// 更新账号 Token
 #[tauri::command]
 async fn update_account_token(account_id: String, token: String, state: State<'_, AppState>) -> Result<UsageSummary> {
@@ -998,6 +1007,7 @@ pub fn run() {
             doubao_checkin_all,
             doubao_checkin_status_all,
             doubao_import_from_client,
+            doubao_close_client,
             update_account_token,
             export_accounts,
             import_accounts,

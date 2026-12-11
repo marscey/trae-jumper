@@ -12,6 +12,7 @@
 //! `.doubao.com` 域 Cookie 串，供客户端专属接口使用。
 
 use anyhow::{anyhow, Result};
+use std::path::{Path, PathBuf};
 
 /// 客户端登录态：Cookie 串 + 所属 user_id。
 pub struct ClientLogin {
@@ -71,11 +72,10 @@ pub fn read_client_login() -> Result<ClientLogin> {
 
 /// 收集候选 Cookies 数据库：优先客户端 `Local State` 中记录的活跃 Profile。
 ///
-/// Chromium/Doubao 的 `Local State`（`~/.../Doubao/Local State`）里有
+/// Chromium/Doubao 的 `Local State`（`<客户端数据目录>/Local State`）里有
 /// `profile.last_used` 和 `profile.info_cache.<name>.active_time`，
 /// 决定当前哪个 Profile 窗口是用户正在用的。
 /// 之前硬编码 Default 优先，当 Default 是老账号时会误读到旧登录态。
-#[cfg(target_os = "macos")]
 fn collect_cookie_dbs(base: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
 
@@ -106,8 +106,7 @@ fn collect_cookie_dbs(base: &std::path::Path) -> Vec<std::path::PathBuf> {
             String::new()
         };
         if !dir_name.is_empty() {
-            let p = base.join(&dir_name).join("Cookies");
-            if p.exists() {
+            if let Some(p) = cookie_db_path(&base.join(&dir_name)) {
                 candidates.push(p);
             }
         }
@@ -128,8 +127,7 @@ fn collect_cookie_dbs(base: &std::path::Path) -> Vec<std::path::PathBuf> {
                 Some(n) => n, None => continue,
             };
             if name == "Default" || name.starts_with("Profile ") {
-                let ck = path.join("Cookies");
-                if !ck.exists() { continue; }
+                let Some(ck) = cookie_db_path(&path) else { continue };
                 let at = active_times.get(name).copied().unwrap_or(0.0);
                 fallback.push((at, ck));
             }
@@ -151,9 +149,25 @@ fn collect_cookie_dbs(base: &std::path::Path) -> Vec<std::path::PathBuf> {
     candidates
 }
 
+/// 单个 Profile 的 Cookies 数据库路径。
+///
+/// 新版 Chromium（含豆包客户端）把 Cookies 挪到了 `<Profile>/Network/Cookies`，
+/// 旧版在 `<Profile>/Cookies`，两处都要兼容。
+fn cookie_db_path(profile_dir: &Path) -> Option<PathBuf> {
+    let network = profile_dir.join("Network").join("Cookies");
+    if network.exists() {
+        return Some(network);
+    }
+    let legacy = profile_dir.join("Cookies");
+    if legacy.exists() {
+        Some(legacy)
+    } else {
+        None
+    }
+}
+
 /// 读取并解析 Doubao Local State（Chromium/Doubao 全局 profile 元数据）。
 /// 返回 None 表示文件不存在 / 权限不足 / JSON 损坏（完全跳过活跃 profile 检测）。
-#[cfg(target_os = "macos")]
 fn read_local_state(base: &std::path::Path) -> Option<serde_json::Value> {
     let ls_path = base.join("Local State");
     let text = std::fs::read_to_string(&ls_path).ok()?;
@@ -161,7 +175,6 @@ fn read_local_state(base: &std::path::Path) -> Option<serde_json::Value> {
 }
 
 /// 从已解析的 Local State 中提取所有 profile 的 active_time 映射。
-#[cfg(target_os = "macos")]
 fn profile_active_times_from_ls(ls: Option<&serde_json::Value>) -> std::collections::HashMap<String, f64> {
     let mut map = std::collections::HashMap::new();
     if let Some(info_cache) = ls
@@ -181,7 +194,6 @@ fn profile_active_times_from_ls(ls: Option<&serde_json::Value>) -> std::collecti
     map
 }
 
-#[cfg(target_os = "macos")]
 fn try_dbs(dbs: &[std::path::PathBuf], key: &[u8]) -> Result<ClientLogin> {
     let mut errors = Vec::new();
     for db in dbs.iter().filter(|p| p.exists()) {
@@ -190,8 +202,13 @@ fn try_dbs(dbs: &[std::path::PathBuf], key: &[u8]) -> Result<ClientLogin> {
             Err(e) => errors.push(format!("{}: {e}", db.display())),
         }
     }
+    if errors.is_empty() {
+        return Err(anyhow!(
+            "未找到豆包客户端的 Cookies 数据库，请确认豆包桌面客户端已安装并登录过"
+        ));
+    }
     Err(anyhow!(
-        "未从豆包客户端读取到有效登录态（客户端可能未登录或正在写入）。详情：{}",
+        "未从豆包客户端读取到有效登录态（客户端可能未登录或数据库被占用）。详情：{}",
         errors.join("; ")
     ))
 }
@@ -236,9 +253,239 @@ fn remove_cached_key() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// 读取豆包客户端当前登录账号的 Cookie（Windows）。
+///
+/// Windows 客户端同样是 Chromium 内核：
+/// - 数据目录：`%LOCALAPPDATA%\Doubao\User Data`
+/// - Cookies：`<Profile>\Network\Cookies`（v10 + AES-256-GCM）
+/// - 主密钥：`Local State` 的 `os_crypt.encrypted_key`，需经 DPAPI 解密
+#[cfg(target_os = "windows")]
 pub fn read_client_login() -> Result<ClientLogin> {
-    Err(anyhow!("读取豆包客户端登录态暂仅支持 macOS"))
+    let base = doubao_user_data_dir()?;
+    println!("[INFO][doubao-client] 数据目录: {}", base.display());
+
+    let key = local_state_key(&base)?;
+    let dbs = collect_cookie_dbs(&base);
+
+    // 活跃 Profile 的 Cookies 数据库会被运行中的客户端独占锁定，此时若回退到其他
+    // Profile 会静默导入另一个账号，因此直接提示用户退出客户端。
+    if let Some(active_db) = dbs.first() {
+        if is_file_locked(active_db) {
+            return Err(anyhow!(
+                "豆包客户端正在运行，Cookies 数据库被占用。请先完全退出豆包客户端（含托盘图标）后重试，登录态不会丢失"
+            ));
+        }
+    }
+
+    try_dbs(&dbs, &key)
+}
+
+/// 判断文件是否被其他进程独占（Windows 错误码 32 = 共享冲突）。
+#[cfg(target_os = "windows")]
+fn is_file_locked(path: &Path) -> bool {
+    match std::fs::File::open(path) {
+        Ok(_) => false,
+        Err(e) => e.raw_os_error() == Some(32),
+    }
+}
+
+/// 关闭豆包桌面客户端，并等待 Cookies 数据库释放（Windows 独占锁场景）。
+#[cfg(target_os = "windows")]
+pub fn close_client() -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    println!("[INFO][doubao-client] 正在关闭豆包客户端...");
+    let _ = Command::new("taskkill")
+        .args(["/F", "/IM", "Doubao.exe", "/T"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+
+    // 等待进程退出并释放 Cookies 数据库句柄（最多 5 秒）
+    let active_db = doubao_user_data_dir()
+        .ok()
+        .map(|base| collect_cookie_dbs(&base))
+        .and_then(|dbs| dbs.into_iter().next());
+    if let Some(db) = active_db {
+        for _ in 0..50 {
+            if !is_file_locked(&db) {
+                println!("[INFO][doubao-client] Cookies 数据库已释放");
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        return Err(anyhow!(
+            "豆包客户端已尝试关闭，但 Cookies 数据库仍被占用，请手动退出豆包客户端后重试"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn close_client() -> Result<()> {
+    Err(anyhow!("当前平台无需关闭豆包客户端"))
+}
+
+/// 定位豆包客户端 User Data 目录（Windows Chromium 布局）。
+#[cfg(target_os = "windows")]
+fn doubao_user_data_dir() -> Result<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(v) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(PathBuf::from(&v).join("Doubao").join("User Data"));
+        roots.push(PathBuf::from(&v).join("Doubao"));
+    }
+    if let Some(v) = std::env::var_os("APPDATA") {
+        roots.push(PathBuf::from(&v).join("Doubao").join("User Data"));
+        roots.push(PathBuf::from(&v).join("Doubao"));
+    }
+    // 优先带 Local State 的目录（解密密钥来源）
+    if let Some(p) = roots.iter().find(|p| p.join("Local State").exists()) {
+        return Ok(p.clone());
+    }
+    if let Some(p) = roots.iter().find(|p| p.exists()) {
+        return Ok(p.clone());
+    }
+    Err(anyhow!(
+        "未找到豆包客户端数据目录（%LOCALAPPDATA%\\Doubao\\User Data）"
+    ))
+}
+
+/// 从 Local State 的 `os_crypt.encrypted_key` 经 DPAPI 解出 AES-256 主密钥。
+#[cfg(target_os = "windows")]
+fn local_state_key(base: &Path) -> Result<Vec<u8>> {
+    let ls = read_local_state(base).ok_or_else(|| {
+        anyhow!(
+            "无法读取豆包客户端 Local State 文件：{}",
+            base.join("Local State").display()
+        )
+    })?;
+    let b64 = ls
+        .get("os_crypt")
+        .and_then(|c| c.get("encrypted_key"))
+        .and_then(|k| k.as_str())
+        .ok_or_else(|| anyhow!("Local State 缺少 os_crypt.encrypted_key，无法解密 Cookies"))?;
+
+    use base64::Engine as _;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|e| anyhow!("os_crypt.encrypted_key 解码失败: {e}"))?;
+    let blob = raw
+        .strip_prefix(b"DPAPI")
+        .ok_or_else(|| anyhow!("不支持的 Cookie 密钥格式（缺少 DPAPI 前缀）"))?;
+    let key = dpapi_decrypt(blob)?;
+    if key.len() != 32 {
+        return Err(anyhow!("Cookie 主密钥长度异常: {}（期望 32）", key.len()));
+    }
+    Ok(key)
+}
+
+/// DPAPI 解密（当前 Windows 用户上下文）。
+#[cfg(target_os = "windows")]
+fn dpapi_decrypt(data: &[u8]) -> Result<Vec<u8>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
+
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptUnprotectData(
+            &input,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return Err(anyhow!(
+            "DPAPI 解密失败（{}），请确认当前 Windows 用户与豆包客户端登录用户一致",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let out = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+    unsafe {
+        LocalFree(output.pbData as _);
+    }
+    Ok(out)
+}
+
+/// 读取单个 Cookies 数据库文件并解密（Windows：SQLite + AES-256-GCM）。
+#[cfg(target_os = "windows")]
+fn read_from_db(db: &std::path::Path, key: &[u8]) -> Result<ClientLogin> {
+    // 复制一份避免被客户端锁住；活跃 Profile 的 DB 会被客户端独占，
+    // 这种情况下只能提示用户先退出客户端（登录态不会丢失）。
+    let tmp = std::env::temp_dir().join(format!("doubao_ck_{}.db", uuid::Uuid::new_v4()));
+    std::fs::copy(db, &tmp).map_err(|e| {
+        anyhow!("复制 Cookies 数据库失败（豆包客户端正在运行，请完全退出豆包客户端后重试）: {e}")
+    })?;
+
+    let result = (|| -> Result<Vec<(String, String)>> {
+        let conn = rusqlite::Connection::open_with_flags(
+            &tmp,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT host_key,name,encrypted_value FROM cookies \
+             WHERE host_key LIKE '%doubao.com' ORDER BY host_key,name;",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })?;
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for row in rows {
+            let (host, name, enc) = row?;
+            if let Some(val) = decrypt_value(key, &host, &enc) {
+                let val = sanitize_cookie_value(val);
+                if !val.is_empty() {
+                    pairs.push((name, val));
+                }
+            }
+        }
+        Ok(pairs)
+    })();
+    let _ = std::fs::remove_file(&tmp);
+
+    build_login(result?)
+}
+
+/// 解密 Chromium v10 Cookie（Windows：AES-256-GCM，`v10` 后 12 字节 nonce）。
+#[cfg(target_os = "windows")]
+fn decrypt_value(key: &[u8], host: &str, enc: &[u8]) -> Option<String> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+
+    if enc.len() < 3 + 12 + 16 {
+        return None;
+    }
+    let (prefix, rest) = enc.split_at(3);
+    if prefix != b"v10" {
+        return None;
+    }
+    let (nonce, ct) = rest.split_at(12);
+    let cipher = Aes256Gcm::new_from_slice(key).ok()?;
+    let pt = cipher.decrypt(Nonce::from_slice(nonce), ct).ok()?;
+    Some(String::from_utf8_lossy(strip_host_hash(&pt, host)).to_string())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn read_client_login() -> Result<ClientLogin> {
+    Err(anyhow!("读取豆包客户端登录态暂仅支持 macOS / Windows"))
 }
 
 /// 读取单个 Cookies 数据库文件并解密。
@@ -280,21 +527,41 @@ fn read_from_db(db: &std::path::Path, key: &[u8]) -> Result<ClientLogin> {
             Err(_) => continue,
         };
         if let Some(val) = decrypt_value(key, host, &enc) {
-            // Chrome v10 Cookie 解密后可能残留控制字符（\x00 / \r / \n），
-            // 会导致 reqwest HeaderValue 解析失败。清洗掉所有非可见 ASCII。
-            let val: String = val
-                .chars()
-                .filter(|c| {
-                    let c = *c as u32;
-                    (0x20..=0x7e).contains(&c) || c == b'\t' as u32
-                })
-                .collect();
+            let val = sanitize_cookie_value(val);
             if !val.is_empty() {
                 pairs.push((name.to_string(), val));
             }
         }
     }
 
+    build_login(pairs)
+}
+
+/// 清洗 Cookie 值：v10 解密后可能残留控制字符（\x00 / \r / \n），
+/// 会导致 reqwest HeaderValue 解析失败，这里只保留可见 ASCII。
+fn sanitize_cookie_value(val: String) -> String {
+    val.chars()
+        .filter(|c| {
+            let c = *c as u32;
+            (0x20..=0x7e).contains(&c) || c == b'\t' as u32
+        })
+        .collect()
+}
+
+/// Chrome v24+ 在明文前拼接了 32 字节 SHA256(host_key)，需要剥离。
+fn strip_host_hash<'a>(plain: &'a [u8], host: &str) -> &'a [u8] {
+    if plain.len() > 32 {
+        use sha2::{Digest, Sha256};
+        let h = Sha256::digest(host.as_bytes());
+        if plain[..32] == h[..] {
+            return &plain[32..];
+        }
+    }
+    plain
+}
+
+/// 由 Cookie 键值对构建登录态（校验 sessionid / multi_sids）。
+fn build_login(pairs: Vec<(String, String)>) -> Result<ClientLogin> {
     if pairs.is_empty() {
         return Err(anyhow!("无 doubao.com 域 Cookie"));
     }
@@ -373,20 +640,7 @@ fn decrypt_value(key: &[u8], host: &str, enc: &[u8]) -> Option<String> {
     let dec = cbc::Decryptor::<aes::Aes128>::new(key.into(), (&iv).into());
     let pt = dec.decrypt_padded_vec_mut::<Pkcs7>(ct).ok()?;
 
-    // Chrome v24+：明文前 32 字节是 SHA256(host_key)
-    let pt: &[u8] = if pt.len() > 32 {
-        use sha2::{Digest, Sha256};
-        let h = Sha256::digest(host.as_bytes());
-        if pt[..32] == h[..] {
-            &pt[32..]
-        } else {
-            &pt
-        }
-    } else {
-        &pt
-    };
-
-    Some(String::from_utf8_lossy(pt).to_string())
+    Some(String::from_utf8_lossy(strip_host_hash(&pt, host)).to_string())
 }
 
 /// 从 multi_sids 中匹配当前 sessionid 对应的 user_id。
@@ -457,7 +711,7 @@ mod tests {
         assert_eq!(resolve_user_id(&m_pipe, "nope"), None);
     }
 
-    /// 依赖本机豆包客户端登录态，默认跳过。手动执行：
+    /// 依赖本机豆包客户端登录态，默认跳过。手动执行（Windows 需先完全退出豆包客户端）：
     /// `cargo test read_local_client_login -- --ignored --nocapture`
     #[test]
     #[ignore = "依赖本机豆包客户端登录态"]

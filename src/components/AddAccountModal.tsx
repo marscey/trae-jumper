@@ -20,6 +20,7 @@ type OauthPhase = "idle" | "opening" | "waiting" | "exchanging";
 export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdded, clientName, loginUrl }: AddAccountModalProps) {
   const displayName = clientName || "TRAE 客户端";
   const loginSite = loginDomain(loginUrl);
+  const isWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
   const [mode, setMode] = useState<AddMode>("oauth");
   // 一级平台选择：TRAE 账号 / 豆包账号；方法级 Tab 仅在对应平台下展示
   const [platform, setPlatform] = useState<"trae" | "doubao">("trae");
@@ -33,6 +34,8 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
   const [switching, setSwitching] = useState(false);
   // 豆包手动 Cookie 导入
   const [doubaoCookies, setDoubaoCookies] = useState("");
+  // 豆包客户端 Cookies 数据库被占用时，提供"退出客户端并重试"
+  const [clientLocked, setClientLocked] = useState(false);
   // 用户主动取消时，startOauthLogin 的 reject 属于预期行为，静默吞掉
   const oauthCancelledRef = useRef(false);
 
@@ -374,13 +377,36 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
   const handleDoubaoClientImport = async () => {
     setLoading(true);
     setError("");
+    setClientLocked(false);
     try {
       const account = await api.doubaoImportFromClient();
       handleCloseInternal();
       onToast?.("success", `已从豆包客户端读取: ${account.name}`);
       onAccountAdded?.();
     } catch (err: any) {
-      setError(err.message || "从豆包客户端读取失败");
+      const msg = err.message || "从豆包客户端读取失败";
+      setError(msg);
+      // 客户端运行时 Cookies 数据库被独占，引导用户退出客户端后重试
+      if (msg.includes("被占用")) setClientLocked(true);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 关闭豆包客户端后重新读取登录态
+  const handleKillClientAndRetry = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      await api.closeDoubaoClient();
+      const account = await api.doubaoImportFromClient();
+      handleCloseInternal();
+      onToast?.("success", `已从豆包客户端读取: ${account.name}`);
+      onAccountAdded?.();
+    } catch (err: any) {
+      const msg = err.message || "从豆包客户端读取失败";
+      setError(msg);
+      setClientLocked(msg.includes("被占用"));
     } finally {
       setLoading(false);
     }
@@ -397,6 +423,7 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
     setTokenInput("");
     setCookiesInput("");
     setDoubaoCookies("");
+    setClientLocked(false);
     setBrowserLoginStarted(false);
     setOauthPhase("idle");
     setPlatform("trae");
@@ -408,6 +435,7 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
   const switchPlatform = (next: "trae" | "doubao") => {
     if (next === platform) return;
     setError("");
+    setClientLocked(false);
     setBrowserLoginStarted(false);
     setOauthPhase("idle");
     setPlatform(next);
@@ -559,7 +587,6 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
                     <li>✅ 独立票据体系，不会顶掉客户端已登录的账号</li>
                   </ul>
                 </div>
-                {error && <div className="error-message">{error}</div>}
               </div>
             ) : oauthPhase === "exchanging" ? (
               /* 已授权、webview 已关，正在换取 token：全屏 loading，避免露出无反馈的弹窗 */
@@ -601,8 +628,6 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
                 <h3>自动读取 {displayName} 账号</h3>
                 <p>系统将自动读取当前登录的账号信息</p>
               </div>
-
-              {error && <div className="error-message">{error}</div>}
             </div>
           ) : mode === "browser" ? (
             /* 浏览器登录：开窗后中部由子 webview 占据，React 留空 */
@@ -619,8 +644,6 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
                   <h3>浏览器授权登录</h3>
                   <p>登录界面会内嵌在本弹窗中，在其中登录 {loginSite} 账号，系统自动提取 Cookies 并添加账号</p>
                 </div>
-
-                {error && <div className="error-message">{error}</div>}
               </div>
             ) : (
               /* browserLoginStarted：中部留空，子 webview（Rust 创建）占据此区域 */
@@ -639,10 +662,18 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
                 </div>
                 <h3>从豆包桌面客户端导入</h3>
                 <p style={{ margin: "8px 0" }}>
-                  系统将自动读取本机豆包客户端的登录态（macOS 读取 Chromium Cookies + 钥匙串解密）。
+                  系统将自动读取本机豆包客户端的登录态（解密客户端 Chromium Cookies）。
                 </p>
                 <p style={{ margin: "4px 0", fontSize: 13, color: "var(--text-secondary)" }}>
-                  <strong>首次使用说明：</strong>若钥匙串授权框弹出，请选择「始终允许」，后续不再重复授权。
+                  {isWindows ? (
+                    <>
+                      <strong>使用说明：</strong>若提示 Cookies 数据库被占用，请先完全退出豆包客户端（含托盘图标）后重试，登录态不会丢失。
+                    </>
+                  ) : (
+                    <>
+                      <strong>首次使用说明：</strong>若钥匙串授权框弹出，请选择「始终允许」，后续不再重复授权。
+                    </>
+                  )}
                 </p>
                 <div className="form-help" style={{ marginTop: 12 }}>
                   <details>
@@ -654,8 +685,6 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
                   </details>
                 </div>
               </div>
-
-              {error && <div className="error-message">{error}</div>}
             </div>
           ) : mode === "doubao-manual" ? (
             /* 手动粘贴 Cookie */
@@ -683,7 +712,6 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
                   </details>
                 </div>
               </div>
-              {error && <div className="error-message">{error}</div>}
             </div>
           ) : mode === "doubao" && !browserLoginStarted ? (
             /* 豆包扫码登录 */
@@ -699,7 +727,6 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
                   在下方内嵌窗口中打开豆包网页端，扫码登录后系统自动提取 Cookies 并添加账号。
                 </p>
               </div>
-              {error && <div className="error-message">{error}</div>}
             </div>
           ) : mode === "doubao" ? (
             /* 豆包 browserLoginStarted：子 webview 占据此区域 */
@@ -757,10 +784,27 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
                 </div>
               </div>
 
-              {error && <div className="error-message">{error}</div>}
             </div>
           )}
         </div>
+
+        {/* 固定错误提示条：不随内容滚动，避免窗口较矮时被裁掉 */}
+        {error && !browserLoginStarted && (
+          <div className="modal-error-bar">
+            <span>{error}</span>
+            {clientLocked && mode === "doubao-client" && (
+              <button
+                type="button"
+                className="modal-error-action"
+                onClick={handleKillClientAndRetry}
+                disabled={loading}
+                title="强制退出豆包桌面客户端（含托盘图标）后重新读取登录态"
+              >
+                {loading ? "处理中..." : "退出豆包并重试"}
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="modal-actions-fixed">
           {mode === "browser" && browserLoginStarted ? (

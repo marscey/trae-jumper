@@ -407,6 +407,13 @@ export async function doubaoImportFromClient(): Promise<AccountBrief> {
   });
 }
 
+// 关闭豆包桌面客户端（Windows 下 Cookies 数据库被独占时，先关闭再读取登录态）
+export async function closeDoubaoClient(): Promise<void> {
+  return safeInvoke("doubao_close_client", undefined, async () => {
+    throw new Error("浏览器预览模式无法关闭豆包客户端");
+  });
+}
+
 // 更新账号 Token
 export async function updateAccountToken(accountId: string, token: string): Promise<UsageSummary> {  return safeInvoke("update_account_token", { accountId, token }, async () => delay(MOCK_USAGE_3));
 }

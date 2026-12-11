@@ -2044,7 +2044,8 @@ body {
 /* 中部 flex-1，browser 开窗后被子 webview 遮挡 */
 .modal-content-fullscreen .modal-body-scrollable {
   flex: 1;
-  overflow: hidden;
+  min-height: 0;
+  overflow-y: auto;
   padding: 0;
 }
 
@@ -2061,6 +2062,48 @@ body {
   align-items: center;
   justify-content: center;
   background: var(--bg-primary);
+}
+
+/* 固定错误提示条（位于按钮栏上方，不参与内容滚动，保证始终可见） */
+.modal-content-fullscreen .modal-error-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 28px;
+  background: #fef2f2;
+  border-top: 1px solid rgba(229, 72, 77, 0.25);
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.modal-content-fullscreen .modal-error-bar span {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.modal-error-action {
+  flex-shrink: 0;
+  padding: 6px 14px;
+  border: 1px solid rgba(229, 72, 77, 0.45);
+  border-radius: var(--radius);
+  background: #fff;
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.modal-error-action:hover:not(:disabled) {
+  background: rgba(229, 72, 77, 0.08);
+}
+
+.modal-error-action:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 /* 按钮栏固定 56px（与 Rust 端 footer_h 对齐，状态行 + 按钮一行布局） */
