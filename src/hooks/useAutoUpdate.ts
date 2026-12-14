@@ -55,8 +55,11 @@ export function useAutoUpdate(addToast: AddToastFn) {
   const runningRef = useRef(false);
   /** 最新的 Update 对象（手动 check 返回时临时持有） */
   const latestInfoRef = useRef<UpdateInfo | null>(null);
+  /** 上次检查时间戳（毫秒），用于窗口回到前台时的节流 */
+  const lastCheckAtRef = useRef(0);
 
   const checkOnce = useCallback(async (): Promise<UpdateInfo | null> => {
+    lastCheckAtRef.current = Date.now();
     try {
       const info = await checkForUpdate();
       return info;
@@ -86,9 +89,9 @@ export function useAutoUpdate(addToast: AddToastFn) {
     return true;
   }, []);
 
-  /** 自动轮询（首次 + 定时） */
+  /** 自动轮询（首次 + 定时 + 窗口回到前台补查） */
   useEffect(() => {
-    if (import.meta.env.DEV || !api.hasTauri()) return;
+    if (!api.hasTauri()) return;
     let cancelled = false;
 
     const runCheck = async () => {
@@ -107,11 +110,23 @@ export function useAutoUpdate(addToast: AddToastFn) {
     };
 
     const firstTimer = setTimeout(runCheck, 10_000);
-    const interval = setInterval(runCheck, 6 * 60 * 60 * 1000);
+    const interval = setInterval(runCheck, 30 * 60 * 1000);
+
+    // 托盘应用常驻后台，定时器可能被系统节流；窗口回到前台时补一次
+    const checkOnResume = () => {
+      if (document.visibilityState === "hidden") return;
+      if (Date.now() - lastCheckAtRef.current < 10 * 60 * 1000) return;
+      void runCheck();
+    };
+    document.addEventListener("visibilitychange", checkOnResume);
+    window.addEventListener("focus", checkOnResume);
+
     return () => {
       cancelled = true;
       clearTimeout(firstTimer);
       clearInterval(interval);
+      document.removeEventListener("visibilitychange", checkOnResume);
+      window.removeEventListener("focus", checkOnResume);
     };
   }, [checkOnce, applyUpdateInfo]);
 
@@ -181,18 +196,12 @@ export function useAutoUpdate(addToast: AddToastFn) {
     return info;
   }, [checkOnce, applyUpdateInfo]);
 
-  /** 关闭弹窗但不跳过版本（下次轮询还会再弹）——目前没有这个场景，预留 */
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const dismissUpdate = useCallback(() => {
-    setAutoUpdate(null);
-  }, []);
-
+  /** 关闭弹窗但不跳过版本：收起后 Sidebar 红点仍在，可从侧边栏再次打开 */
   return {
     autoUpdate,
     skipVersion,
     startDownload,
     handleRestartForUpdate,
     handleManualCheck,
-    dismissUpdate,
   };
 }

@@ -6427,8 +6427,6 @@ body {
 }
 
 .update-notes {
-  white-space: pre-wrap;
-  font-family: inherit;
   font-size: 13px;
   line-height: 1.65;
   color: var(--text-primary);
@@ -6440,6 +6438,47 @@ body {
   max-height: 300px;
   overflow-y: auto;
 }
+
+/* 发版说明的结构化渲染 */
+.update-notes .notes-h2 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 10px 0 4px 0;
+}
+
+.update-notes .notes-h2:first-child {
+  margin-top: 0;
+}
+
+.update-notes .notes-h3 {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin: 8px 0 2px 0;
+}
+
+.update-notes .notes-li {
+  position: relative;
+  padding-left: 14px;
+  color: var(--text-secondary);
+}
+
+.update-notes .notes-li::before {
+  content: "·";
+  position: absolute;
+  left: 4px;
+  color: var(--accent, #0ea5e9);
+}
+
+.update-notes .notes-p {
+  color: var(--text-secondary);
+}
+
+.update-notes .notes-gap {
+  height: 4px;
+}
+
 
 .update-progress {
   padding: 8px 0 4px 0;

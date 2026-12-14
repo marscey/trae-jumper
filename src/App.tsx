@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Sidebar } from "./components/Sidebar";
 import { UpdateModal } from "./components/UpdateModal";
@@ -100,8 +100,18 @@ function App() {
     startDownload,
     handleRestartForUpdate,
     handleManualCheck,
-    dismissUpdate,
   } = useAutoUpdate(addToast);
+
+  /** 已自动弹出过更新提示的版本号，避免用户关闭后同一版本反复弹窗 */
+  const autoShownVersionRef = useRef<string | null>(null);
+
+  // 后台轮询发现新版本时直接弹出更新提示（同一版本只自动弹一次）
+  useEffect(() => {
+    if (!autoUpdate || autoUpdate.status !== "available") return;
+    if (autoShownVersionRef.current === autoUpdate.version) return;
+    autoShownVersionRef.current = autoUpdate.version;
+    setShowUpdateModal(true);
+  }, [autoUpdate]);
 
   // ==== 弹窗层 ====
   const {
@@ -540,11 +550,9 @@ function App() {
           }}
           onRestart={handleRestartForUpdate}
           onClose={() => {
+            // 仅收起弹窗：autoUpdate 状态保留，Sidebar 红点继续提醒；
+            // 同一版本不会再自动弹出（见 autoShownVersionRef），可从侧边栏再次打开
             setShowUpdateModal(false);
-            // 如果是 ready 状态，关闭只是临时收起，autoUpdate 还在；
-            // 如果是 available，关闭也是临时收起，Sidebar 红点还在提醒
-            // dismissUpdate 不在这里调用，避免误删更新状态
-            void dismissUpdate; // 保留引用避免 eslint unused
           }}
         />
       )}
