@@ -54,7 +54,9 @@ jobs:
 
   macos-x64:
     if: ${{ inputs.platform == 'all' || inputs.platform == 'macos-x64' }}
-    runs-on: macos-latest
+    # macos-latest 现为 arm64 池，两个 macOS job 同池会互相排队导致 x64 长时间分不到 runner；
+    # Intel 架构改用官方标准 Intel 标签，走独立 runner 池
+    runs-on: macos-15-intel
     permissions:
       contents: write
     steps:
@@ -111,7 +113,8 @@ jobs:
             src-tauri/target/release/bundle/nsis/TraeJumper-${{ inputs.version }}-win-x64-setup.exe.sig
 
   release:
-    if: ${{ inputs.create_release && always() }}
+    # 仅当三个平台构建全部成功才创建 Release；避免部分任务失败时生成缺产物的残缺草稿
+    if: ${{ inputs.create_release && success() }}
     needs: [macos-arm64, macos-x64, windows-x64]
     runs-on: ubuntu-latest
     permissions:
