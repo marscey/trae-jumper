@@ -18,6 +18,8 @@ export interface AccountBrief {
   oauth_enabled: boolean;
   /** OAuth refresh_token 到期时间（RFC3339，约 180 天）；仅 oauth_enabled=true 时有值 */
   oauth_refresh_expired_at: string | null;
+  /** OAuth refresh_token 已被服务端作废（如客户端退出登录触发撤销），需重新授权登录 */
+  oauth_relogin_required: boolean;
   token_expired_at: string | null; // Token 过期时间
   /** 上次通过 cookies 续签 token 的时间戳（秒）。cookies 本身无明确过期时间，需每 12h 续签保持 session */
   last_cookie_renewal_at: number | null;
@@ -33,6 +35,8 @@ export interface AccountBrief {
   checkin_status?: CheckinStatusResult;
   /** 豆包账号签到状态（仅 doubao 平台，D10 checkin 接口返回） */
   doubao_checkin?: DoubaoCheckinView | null;
+  /** 豆包当日签到结果缓存（后端持久化，含自动签到结果；跨天由前端判定为未签到） */
+  doubao_checkin_cache?: DoubaoCheckinCache | null;
 }
 
 // 完整账号信息
@@ -65,10 +69,14 @@ export interface Account {
   oauth_refresh_token?: string | null;
   /** OAuth refresh_token 到期时间（RFC3339） */
   oauth_refresh_expired_at?: string | null;
+  /** OAuth refresh_token 已被服务端作废，需重新授权登录 */
+  oauth_relogin_required?: boolean;
   /** 账号所属平台：trae=Trae 系，doubao=豆包 */
   platform?: "trae" | "doubao";
   /** 最近一次拉取的豆包额度快照（仅 doubao 平台） */
   doubao_snapshot?: DoubaoQuotaView | null;
+  /** 豆包当日签到结果缓存（仅 doubao 平台） */
+  doubao_checkin_cache?: DoubaoCheckinCache | null;
 }
 
 // 使用量汇总
@@ -254,6 +262,29 @@ export interface AccountWithUsage extends AccountBrief {
   credits?: CreditSummary | null;
   /** 豆包额度概览（仅 doubao 平台） */
   doubao_quota?: DoubaoQuotaView | null;
+}
+
+/**
+ * 豆包当日签到状态（后端持久化缓存，按自然日失效）。
+ *
+ * 豆包签到接口「查询即签到」，且历史连续天数无法反映今天是否已签，
+ * 因此卡片只展示当天结论：未签到 / 已签到 / 签到失败（含失败次数）。
+ */
+export interface DoubaoCheckinCache {
+  /** 缓存所属本地自然日 YYYY-MM-DD */
+  date: string;
+  /** 当天是否签到成功 */
+  checked_in: boolean;
+  /** 当天累计失败次数（≥2 时徽章显示 +N） */
+  fail_count: number;
+  /** 失败原因（悬停提示） */
+  error?: string | null;
+  /** 连续签到天数（仅悬停提示展示） */
+  continuous_days: number;
+  /** 本次奖励额度 */
+  reward_amount: number;
+  /** 服务端返回的签到日期 YYYY-MM-DD */
+  checkin_date?: string | null;
 }
 
 // ============ 豆包额度 / 用量体系 ============

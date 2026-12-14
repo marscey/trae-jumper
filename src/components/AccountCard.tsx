@@ -15,6 +15,7 @@ interface AccountCardProps {
     has_cookies?: boolean;
     oauth_enabled?: boolean;
     oauth_refresh_expired_at?: string | null;
+    oauth_relogin_required?: boolean;
     token_expired_at?: string | null;
     last_cookie_renewal_at?: number | null;
     login_source?: string;
@@ -175,6 +176,10 @@ export function AccountCard({ account, usage, credits, doubaoQuota, creditsLoadi
 
   const statusText = tokenStatus === "expired" ? "已过期" : tokenStatus === "expiring" ? "即将过期" : "正常";
   const statusClass = tokenStatus === "expired" ? "expired" : tokenStatus === "expiring" ? "expiring" : "normal";
+  // OAuth 凭证已被服务端作废 → 显示"需重新登录"（优先于过期状态）
+  const reloginRequired = !isDoubao && account.oauth_relogin_required === true;
+  const finalStatusText = reloginRequired ? "需重新登录" : statusText;
+  const finalStatusClass = reloginRequired ? "expired" : statusClass;
 
   // Token 过期的相对时长描述（仅 expiring/expired 时展示，健康账号保持简洁）
   const expiryHint = ((): string => {
@@ -349,7 +354,10 @@ export function AccountCard({ account, usage, credits, doubaoQuota, creditsLoadi
           </div>
           <div className="card-name">
             {isDoubao ? "豆包账号" : "TRAE 账号"}
-            <span className={sourceTagClass()} title={`登录来源：${sourceLabel(account.login_source, account.platform)}`}>
+            <span
+              className={sourceTagClass()}
+              title={`登录来源：${sourceLabel(account.login_source, account.platform)}${account.oauth_enabled ? "；OAuth 凭证与客户端共用，在客户端退出此账号会导致凭证失效，需重新授权" : ""}`}
+            >
               {sourceLabel(account.login_source, account.platform)}
             </span>
           </div>
@@ -359,13 +367,17 @@ export function AccountCard({ account, usage, credits, doubaoQuota, creditsLoadi
           <span className={`plan-badge ${planLabel.toLowerCase() === "free" ? "free" : ""}`}>
             {planLabel}
           </span>
-          <span className={`status-tag ${isDoubao ? "normal" : statusClass}`} title={isDoubao ? "豆包 Cookie 会话" : expiryTooltip}>
+          <span
+            className={`status-tag ${isDoubao ? "normal" : finalStatusClass}`}
+            title={isDoubao ? "豆包 Cookie 会话" : reloginRequired ? "OAuth 凭证已被服务端作废（通常是在其他端退出登录），请重新授权登录" : expiryTooltip}
+          >
             <span className="status-dot"></span>
-            {isDoubao ? "正常" : statusText}
-            {!isDoubao && expiryHint && <span className="status-hint"> · {expiryHint}</span>}
+            {isDoubao ? "正常" : finalStatusText}
+            {!isDoubao && !reloginRequired && expiryHint && <span className="status-hint"> · {expiryHint}</span>}
           </span>
-          {/* 续签按钮：cookies 模式或 OAuth 模式都可（豆包账号不参与 Token 续签） */}
-          {onRefresh && !isDoubao && (account.has_cookies || account.oauth_enabled) && !account.is_client_active && (
+          {/* 续签按钮：cookies 模式或 OAuth 模式都可（豆包账号不参与 Token 续签；
+              OAuth 凭证已作废时隐藏——续签只会重复 401，需走重新授权流程） */}
+          {onRefresh && !isDoubao && (account.has_cookies || account.oauth_enabled) && !account.is_client_active && !reloginRequired && (
             <button
               className={`refresh-btn ${refreshing ? "loading" : ""}`}
               title={account.oauth_enabled ? "手动续签 Token（ExchangeToken Refresh Flow）" : "手动续签 Token（GetUserToken via cookies）"}
@@ -381,7 +393,7 @@ export function AccountCard({ account, usage, credits, doubaoQuota, creditsLoadi
             </button>
           )}
           {/* 写回客户端按钮：两种模式服务端都会作废旧 access_token → 都需要重启客户端加载新 token */}
-          {onRenewClient && !isDoubao && account.is_client_active && (account.has_cookies || account.oauth_enabled) && (
+          {onRenewClient && !isDoubao && account.is_client_active && (account.has_cookies || account.oauth_enabled) && !reloginRequired && (
             <button
               className={`refresh-btn ${renewingClient ? "loading" : ""}`}
               title="续签并写回客户端（服务端作废旧 token，需重启客户端加载新 token）"

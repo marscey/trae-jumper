@@ -494,7 +494,7 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                 </svg>
-                OAuth 授权登录 <span style={{ fontSize: "11px", color: "var(--color-success, #3ba55d)", marginLeft: 4 }}>推荐</span>
+                OAuth 授权登录 <span className="mode-tab-recommend">推荐</span>
               </button>
               <button
                 className={`mode-tab ${mode === "trae-ide" ? "active" : ""}`}
@@ -540,7 +540,7 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
                 </svg>
-                从豆包客户端读取 <span style={{ fontSize: "11px", color: "var(--color-success, #3ba55d)", marginLeft: 4 }}>推荐</span>
+                从豆包客户端读取 <span className="mode-tab-recommend">推荐</span>
               </button>
               <button
                 className={`mode-tab ${mode === "doubao" ? "active" : ""}`}
@@ -576,16 +576,11 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
                       <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                     </svg>
                   </div>
-                  <h3>OAuth Native 授权登录</h3>
-                  <p>
-                    打开 Trae 官方授权页面登录。登录成功后 TraeJumper 会拿到 <strong>14 天</strong> 有效的 access_token 和 <strong>180 天</strong> 有效的 refresh_token，
-                    彻底告别 8 小时短效 Token 过期问题。
+                  <h3>OAuth 授权登录</h3>
+                  <p>打开 Trae 官方授权页面登录，TraeJumper 自动获取并续签凭证，无需手动维护 Token。</p>
+                  <p className="mode-note warning">
+                    ⚠️ 注意：此账号切换到 Trae 客户端后，若在客户端中<strong>退出登录</strong>，其凭证会被服务端作废，TraeJumper 侧将标记「需重新登录」，届时重新授权一次即可恢复。
                   </p>
-                  <ul style={{ fontSize: "13px", color: "var(--color-text-secondary)", marginTop: 8, paddingLeft: 18 }}>
-                    <li>✅ OAuth refresh_token 长期有效，TraeJumper 自动续签</li>
-                    <li>✅ TraeJumper 关闭后，客户端仍保持登录状态 14 天</li>
-                    <li>✅ 独立票据体系，不会顶掉客户端已登录的账号</li>
-                  </ul>
                 </div>
               </div>
             ) : oauthPhase === "exchanging" ? (
@@ -661,29 +656,21 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onToast, onAccountAdde
                   </svg>
                 </div>
                 <h3>从豆包桌面客户端导入</h3>
-                <p style={{ margin: "8px 0" }}>
-                  系统将自动读取本机豆包客户端的登录态（解密客户端 Chromium Cookies）。
+                <p>
+                  系统将自动读取本机豆包客户端的登录态。豆包每日签到仅对客户端登录账号开放，此方式导入的账号可正常签到领积分。
                 </p>
-                <p style={{ margin: "4px 0", fontSize: 13, color: "var(--text-secondary)" }}>
+                <p className={isWindows ? "mode-note warning" : "mode-note"}>
                   {isWindows ? (
                     <>
-                      <strong>使用说明：</strong>若提示 Cookies 数据库被占用，请先完全退出豆包客户端（含托盘图标）后重试，登录态不会丢失。
+                      ⚠️ 读取前请先<strong>完全退出豆包客户端</strong>（含托盘图标）。客户端运行时 Cookies 数据库被系统独占锁定，无法读取；
+                      若未退出，可点下方「退出豆包并重试」一键关闭后自动重试，登录态不会丢失。
                     </>
                   ) : (
                     <>
-                      <strong>首次使用说明：</strong>若钥匙串授权框弹出，请选择「始终允许」，后续不再重复授权。
+                      ℹ️ 首次使用：若钥匙串授权框弹出，请选择「始终允许」，后续不再重复授权。
                     </>
                   )}
                 </p>
-                <div className="form-help" style={{ marginTop: 12 }}>
-                  <details>
-                    <summary>为什么推荐此方式？</summary>
-                    <p style={{ margin: "6px 0" }}>
-                      豆包每日签到活动仅对 <strong>桌面客户端登录账号</strong> 开放，网页端 Cookie 调用签到接口会返回系统错误。
-                      此方式导入的账号可正常签到领积分。
-                    </p>
-                  </details>
-                </div>
               </div>
             </div>
           ) : mode === "doubao-manual" ? (

@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl};
 use uuid::Uuid;
 use tokio::sync::{oneshot, Mutex};
 
-use crate::account::{Account, AccountLoginSource};
+use crate::account::{Account, AccountLoginSource, AccountPlatform};
 use crate::trae_app::{self, TraeAppVariant};
 
 /// OAuth callback 收到的完整 payload
@@ -438,11 +438,13 @@ pub async fn start_oauth_login_flow(
 
     // 账号已存在 → 用新 ExchangeToken 结果更新 OAuth 凭证
     // （新 refresh_token 签发会让旧的立即失效，所以必须更新，否则后台每分钟 401）
+    // matches_trae_user 兼容 UID 融合：库内 user_id 可能是 businessUid，
+    // 新 token 的 JWT data.id 可能是 oldUid，严格相等会漏匹配导致创建重复账号
     if let Some(existing) = manager
         .store
         .accounts
         .iter_mut()
-        .find(|a| a.user_id == user_id)
+        .find(|a| a.platform != AccountPlatform::Doubao && a.matches_trae_user(&user_id))
     {
         let old_refresh = existing
             .oauth_refresh_token
@@ -463,6 +465,9 @@ pub async fn start_oauth_login_flow(
         existing.oauth_host = Some(callback_host.clone());
         existing.region = region.clone();
         existing.avatar_url = avatar_url;
+        // 重新授权成功 → 新 refresh_token 链生效，清除"需重新登录"标记
+        existing.oauth_relogin_required = false;
+        existing.oauth_refresh_failed_at = None;
         // OAuth 授权登录入口，无论账号之前是什么来源，统一打标为 WebviewOauth
         existing.login_source = AccountLoginSource::WebviewOauth;
         // 昵称可能在 Trae 侧改过，也刷新一下
