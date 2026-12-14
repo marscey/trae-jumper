@@ -118,7 +118,7 @@ export function CheckinSection({ cfg, onToast }: CheckinSectionProps) {
         <div className="setting-info">
           <div className="setting-label">自动签到</div>
           <div className="setting-desc">
-            每日到达设定时间后，自动为今日尚未签到的账号签到
+            每日到达设定时间后，自动为今日尚未签到的账号签到（同时覆盖 TRAE 与豆包账号）
             {checkinConfig.auto_checkin_enabled && (
               <span style={{ display: "inline-block", marginLeft: "6px", color: "var(--accent-color)" }}>
                 · 每天 {checkinConfig.auto_checkin_time} 后执行

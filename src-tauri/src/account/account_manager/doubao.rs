@@ -203,12 +203,74 @@ impl AccountManager {
     /// 调用本函数会**实际执行签到并发放额度**（幂等；已签到账号重复调用安全，仅返回状态）。
     /// 如需严格区分，暂需在后端先调 `doubao_checkin_status_all` 看返回，
     /// 再对 `checked_in=false` 的账号调 claim。
+    /// 记录豆包签到结论到账号持久化缓存（按自然日；失败累计当天次数）。
+    ///
+    /// D10 接口调用即签到，不能为了展示状态反复请求；把结论落盘后，
+    /// 前端列表（含后端自动签到的结果）直接读缓存渲染徽章。
+    pub(super) fn record_doubao_checkin_cache(
+        &mut self,
+        account_id: &str,
+        view: Option<&DoubaoCheckinView>,
+        error: Option<String>,
+    ) -> Result<()> {
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let Some(account) = self.store.accounts.iter_mut().find(|a| a.id == account_id) else {
+            return Ok(());
+        };
+        let prev_fail = account
+            .doubao_checkin_cache
+            .as_ref()
+            .filter(|c| c.date == today)
+            .map(|c| c.fail_count)
+            .unwrap_or(0);
+
+        account.doubao_checkin_cache = Some(match view {
+            Some(v) if v.checked_in => DoubaoCheckinCache {
+                date: today,
+                checked_in: true,
+                fail_count: 0,
+                error: None,
+                continuous_days: v.continuous_days,
+                reward_amount: v.reward_amount,
+                checkin_date: v.checkin_date.clone(),
+            },
+            Some(_) => DoubaoCheckinCache {
+                date: today,
+                checked_in: false,
+                fail_count: prev_fail + 1,
+                error: Some("接口返回未签到，今日可能无法签到".to_string()),
+                continuous_days: 0,
+                reward_amount: 0,
+                checkin_date: None,
+            },
+            None => DoubaoCheckinCache {
+                date: today,
+                checked_in: false,
+                fail_count: prev_fail + 1,
+                error,
+                continuous_days: 0,
+                reward_amount: 0,
+                checkin_date: None,
+            },
+        });
+        self.save_store()
+    }
+
     pub async fn doubao_checkin_status(&mut self, account_id: &str) -> Result<DoubaoCheckinView> {
         let account = self.get_account(account_id)?;
         self.require_doubao(&account)?;
 
-        let data = checkin_with_fallback(&account).await?;
-        Ok(DoubaoCheckinView::from(data))
+        match checkin_with_fallback(&account).await {
+            Ok(data) => {
+                let view = DoubaoCheckinView::from(data);
+                self.record_doubao_checkin_cache(account_id, Some(&view), None)?;
+                Ok(view)
+            }
+            Err(e) => {
+                let _ = self.record_doubao_checkin_cache(account_id, None, Some(e.to_string()));
+                Err(e)
+            }
+        }
     }
 
     /// 执行豆包签到（D10 checkin 接口本身即 claim，幂等）。
@@ -218,13 +280,21 @@ impl AccountManager {
         let account = self.get_account(account_id)?;
         self.require_doubao(&account)?;
 
-        let data = checkin_with_fallback(&account).await?;
+        let data = match checkin_with_fallback(&account).await {
+            Ok(d) => d,
+            Err(e) => {
+                // 失败也落盘（累计当天失败次数），前端徽章显示「签到失败 +N」
+                let _ = self.record_doubao_checkin_cache(account_id, None, Some(e.to_string()));
+                return Err(e);
+            }
+        };
         let view = DoubaoCheckinView::from(data);
 
         println!(
             "[INFO] 豆包签到: account='{}' checked_in={} reward={} continuous={}",
             account.name, view.checked_in, view.reward_amount, view.continuous_days
         );
+        self.record_doubao_checkin_cache(account_id, Some(&view), None)?;
         Ok(view)
     }
 

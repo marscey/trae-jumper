@@ -41,17 +41,15 @@ export function useTokenActions({
     try {
       const current = accounts.find((a) => a.id === accountId);
       if (current?.platform === "doubao") {
-        // 豆包：刷新资料 + 额度概览（D2）+ 签到状态（D10，右键刷新时请求一次，不轮询）
-        const [account, quota, checkin] = await Promise.all([
+        // 豆包：仅刷新资料 + 额度概览（D2 只读）。
+        // 不请求 D10 签到接口——该接口调用即签到，只在手动签到 / 自动签到时发起。
+        const [account, quota] = await Promise.all([
           api.getAccount(accountId).catch(() => null),
           api.getDoubaoQuota(accountId).catch(() => null),
-          api.doubaoCheckinStatus(accountId).catch(() => null),
         ]);
         setAccounts((prev) =>
           prev.map((a) =>
-            a.id === accountId
-              ? { ...a, ...(account || {}), doubao_quota: quota, ...(checkin ? { doubao_checkin: checkin } : {}) }
-              : a
+            a.id === accountId ? { ...a, ...(account || {}), doubao_quota: quota } : a
           )
         );
         addToast("success", "数据刷新成功");

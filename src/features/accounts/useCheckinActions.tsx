@@ -95,34 +95,35 @@ export function useCheckinActions({
     const account = accounts.find((a) => a.id === accountId);
     if (!account) return;
     const name = account.name || account.email || accountId.slice(0, 8);
-    // 本地日期（豆包返回 YYYY-MM-DD 为本地时区，不能用 toISOString 的 UTC）
-    const now = new Date();
+    // 当天已签到（读后端持久化的签到缓存，含自动签到结果）直接提示，避免重复请求
+    const cache = account.doubao_checkin_cache;
+    const today = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
-    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-    // 已签到（本地缓存判断）直接提示，避免重复请求
-    if (account.doubao_checkin?.checked_in && account.doubao_checkin.checkin_date === today) {
-      addToast("warning", `${name}：今日已签到（连续 ${account.doubao_checkin.continuous_days} 天）`);
+    const todayStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+    if (cache && cache.date === todayStr && cache.checked_in) {
+      const days = cache.continuous_days ?? 0;
+      addToast("warning", `${name}：今日已签到${days > 0 ? `（连续 ${days} 天）` : ""}`);
       return;
     }
     addToast("info", `正在为 ${name} 执行豆包签到...`);
     try {
       const view = await api.doubaoCheckin(accountId);
-      setAccounts((prev) =>
-        prev.map((a) => (a.id === accountId ? { ...a, doubao_checkin: view } : a))
-      );
+      // 后端已把签到结论写入账号缓存，重新拉取账号以刷新徽章
+      refreshAccount(accountId).catch(() => {});
       if (view.checked_in) {
         addToast(
           "success",
           `${name} 签到成功！连续 ${view.continuous_days} 天，+${view.reward_amount} 额度`
         );
       } else {
-        addToast("warning", `${name}：签到状态未更新`);
+        addToast("warning", `${name}：签到未成功，今日可能无法签到`);
       }
-      refreshAccount(accountId).catch(() => {});
     } catch (err: any) {
+      // 失败同样写入后端缓存（累计当天失败次数），刷新后徽章显示「签到失败 +N」
+      refreshAccount(accountId).catch(() => {});
       addToast("error", err.message || "豆包签到失败");
     }
-  }, [accounts, setAccounts, addToast, refreshAccount]);
+  }, [accounts, addToast, refreshAccount]);
 
   // 批量签到：按当前 tab 平台分别调 Trae / 豆包签到
   // - 没选 → 当前 tab 全部账号
@@ -148,11 +149,13 @@ export function useCheckinActions({
         // doubaoCheckinAll 目前返回 View[] 不带 accountId 关联，
         // 改走串行单账号调用，精确感知每个账号结果
         let ok = 0, skip = 0, fail = 0;
-        const updatedPairs: [string, import("../../types").DoubaoCheckinView][] = [];
+        const views = new Map<string, import("../../types").DoubaoCheckinView>();
+        // 失败账号也要刷新（后端缓存已累计失败次数），让徽章显示「签到失败 +N」
+        const failedIds: string[] = [];
         for (const id of ids) {
           try {
             const v = await api.doubaoCheckin(id);
-            updatedPairs.push([id, v]);
+            views.set(id, v);
             if (v.checked_in) {
               if (new Date(v.checkin_date || "").toDateString() === new Date().toDateString()) {
                 ok++;
@@ -164,23 +167,22 @@ export function useCheckinActions({
             }
           } catch (e: any) {
             fail++;
+            failedIds.push(id);
             console.warn(`[WARN] 豆包签到 account=${id}:`, e?.message || e);
           }
         }
-        // 更新本地缓存
-        if (updatedPairs.length > 0) {
+        // 更新内存态 + 重新拉取账号（后端持久化了签到结论，刷新后徽章同步）
+        if (views.size > 0) {
           setAccounts((prev) =>
             prev.map((a) => {
-              const pair = updatedPairs.find(([id]) => id === a.id);
-              if (pair) return { ...a, doubao_checkin: pair[1] };
-              return a;
+              const v = views.get(a.id);
+              return v ? { ...a, doubao_checkin: v } : a;
             })
           );
-          // 刷额度（doubao_quota）—— 签到获得 reward_amount，本地 quota 停留在旧值
-          Promise.allSettled(
-            updatedPairs.map(([id]) => refreshAccount(id))
-          ).catch(() => {});
         }
+        Promise.allSettled(
+          [...views.keys(), ...failedIds].map((id) => refreshAccount(id))
+        ).catch(() => {});
         const parts: string[] = [];
         if (ok > 0) parts.push(`签到成功 ${ok}`);
         if (skip > 0) parts.push(`今日已签 ${skip}`);

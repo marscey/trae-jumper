@@ -1,4 +1,5 @@
-import type { CheckinConfig, CheckinStatusResult, CreditSummary, DoubaoCheckinView, DoubaoQuotaView, UsageSummary } from "../types";
+import type { CheckinConfig, CheckinStatusResult, CreditSummary, DoubaoCheckinCache, DoubaoCheckinView, DoubaoQuotaView, UsageSummary } from "../types";
+import { DoubaoCheckinBadge } from "./DoubaoCheckinBadge";
 
 interface AccountCardProps {
   account: {
@@ -25,6 +26,8 @@ interface AccountCardProps {
     restart_after_refresh_override?: boolean | null;
     /** 豆包签到状态（仅 doubao 平台） */
     doubao_checkin?: DoubaoCheckinView | null;
+    /** 豆包当日签到结果缓存（后端持久化） */
+    doubao_checkin_cache?: DoubaoCheckinCache | null;
   };
   usage: UsageSummary | null;
   credits: CreditSummary | null;
@@ -434,26 +437,8 @@ export function AccountCard({ account, usage, credits, doubaoQuota, creditsLoadi
               </span>
             )
           )}
-          {isDoubao && account.doubao_checkin && (
-            account.doubao_checkin.checked_in ? (
-              <span className="checkin-tag checked" title={`已签到 · 连续 ${account.doubao_checkin.continuous_days} 天 · +${account.doubao_checkin.reward_amount} 额度`}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="10" height="10">
-                  <path d="M20 6L9 17l-5-5"/>
-                </svg>
-                已签 {account.doubao_checkin.continuous_days}天
-              </span>
-            ) : (
-              <span className="checkin-tag unchecked" title="今日尚未签到">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="10" height="10">
-                  <rect x="3" y="4" width="18" height="18" rx="2"/>
-                  <line x1="16" y1="2" x2="16" y2="6"/>
-                  <line x1="8" y1="2" x2="8" y2="6"/>
-                  <line x1="3" y1="10" x2="21" y2="10"/>
-                </svg>
-                待签到
-              </span>
-            )
-          )}
+          {/* 豆包签到徽章：只展示当天结论，连续天数等历史信息收进悬停提示 */}
+          {isDoubao && <DoubaoCheckinBadge cache={account.doubao_checkin_cache} />}
         </div>
       </div>
 

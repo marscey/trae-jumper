@@ -130,28 +130,24 @@ export function useAccountsData() {
     );
   }, []);
 
-  // 豆包签到状态：仅在应用启动 / 右键"刷新数据"时请求一次（D10 query 即 claim），
-  // 不做自动轮询，避免被服务端误判为自动化刷签到。
-  const loadDoubaoCheckinStatuses = useCallback(async (list: AccountBrief[]): Promise<void> => {
-    const doubaoAccounts = list.filter((a) => a.platform === "doubao");
-    for (const account of doubaoAccounts) {
-      try {
-        const view = await api.doubaoCheckinStatus(account.id);
-        setAccounts((prev) =>
-          prev.map((a) => (a.id === account.id ? { ...a, doubao_checkin: view } : a))
-        );
-      } catch (err) {
-        console.warn(`[WARN] 豆包签到状态请求失败 ${account.name}:`, err);
-      }
-    }
-  }, []);
+  // 豆包签到状态不再自动请求（D10 调用即签到，只在手动签到 / 后端自动签到时发起）。
+  // 卡片徽章直接读当天本地缓存：无缓存 = 未签到，有缓存 = 已签到 / 签到失败+N。
+
 
   // 按平台加载额度：豆包走 D2 概览；Trae 走积分接口（非计费回退旧配额）
   const loadAccountQuota = useCallback(async (account: AccountBrief, index: number) => {
     if (account.platform === "doubao") {
-      // ⚠️ 豆包自动轮询已暂停（排查服务端风控）：不再自动请求 D2/D3。
-      // 直接使用后端投影的持久化快照（AccountBrief.doubao_quota ← Account.doubao_snapshot），
-      // 仅在用户手动签到/读取时通过独立入口请求豆包接口。
+      // 豆包额度走 D2 只读概览接口（不涉及签到 claim，风控风险低），
+      // 由自动刷新 / 手动刷新正常驱动；失败时保留后端投影的持久化快照，不清空旧值。
+      const quota = await api.getDoubaoQuota(account.id).catch((err) => {
+        console.warn(`[WARN] 豆包额度获取失败 ${account.name}:`, err);
+        return null;
+      });
+      if (quota) {
+        setAccounts((prev) =>
+          prev.map((a) => (a.id === account.id ? { ...a, doubao_quota: quota } : a))
+        );
+      }
       return;
     }
 
@@ -181,7 +177,15 @@ export function useAccountsData() {
       const list = await api.getAccounts();
 
       // 先显示账号列表（占位：无积分数据，卡片显示 loading）
-      setAccounts(list.map((account) => ({ ...account, usage: undefined, credits: undefined, checkin_status: undefined })));
+      // 豆包签到状态优先取当天本地缓存，避免重启后徽章空白
+      setAccounts(
+        list.map((account) => ({
+          ...account,
+          usage: undefined,
+          credits: undefined,
+          checkin_status: undefined,
+        }))
+      );
       setLoading(false);
 
       if (list.length > 0) {
@@ -205,8 +209,7 @@ export function useAccountsData() {
 
       // 签到状态独立后台加载（按自然日缓存，每个账号每天最多查询一次）
       loadCheckinStatuses(list).catch(() => {});
-      // 豆包：启动时请求一次签到状态（不轮询）
-      loadDoubaoCheckinStatuses(list).catch(() => {});
+      // 豆包：不出于展示目的请求签到接口（D10 调用即签到），徽章只用本地缓存在 loadAccounts 里恢复
     } catch (err: any) {
       console.error("[ERROR] loadAccounts failed:", err);
       if (retries > 0) {
@@ -218,7 +221,7 @@ export function useAccountsData() {
         setLoading(false);
       }
     }
-  }, [loadCheckinStatuses, loadDoubaoCheckinStatuses, loadAccountQuota, markTokenExpired]);
+  }, [loadCheckinStatuses, loadAccountQuota, markTokenExpired]);
 
   // 仅同步「当前账号」标记（切换目标客户端后调用）。
   // 只做本地状态更新（is_current 徽章），不重新请求账号列表与用量/积分/签到状态。
@@ -250,7 +253,7 @@ export function useAccountsData() {
 
       // 签到状态后台加载（按自然日缓存，每个账号每天最多查询一次）
       loadCheckinStatuses(list).catch(() => {});
-      // ⚠️ 豆包签到状态自动查询已暂停（该接口即 claim，高频轮询会触发风控）
+      // 豆包签到不在刷新链路里请求：D10 调用即签到，只在手动签到 / 后端自动签到时发起
     } catch (err) {
       console.warn("[WARN] 局部刷新失败:", err);
     }
