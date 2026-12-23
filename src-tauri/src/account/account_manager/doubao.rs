@@ -15,31 +15,87 @@ async fn fetch_quota_view(client: &DoubaoApiClient) -> Result<DoubaoQuotaView> {
     Ok(view)
 }
 
-/// 豆包签到：直接使用账号自身 Cookie（TJ 自管理，不依赖豆包客户端登录态）。
+/// 判断签到错误是否属于「会话失效」类，可回读客户端 Cookie 重试。
 ///
-/// 账号 Cookie 应通过「从豆包客户端导入」获得（含 `msToken` / `tt_scid` 的完整客户端登录态），
-/// 导入后由 TJ 自行管理，不再与豆包客户端的当前登录账号绑定。
-/// 若服务端返回 `710010702`，通常是账号风控/活动资格限制，直接如实返回。
-async fn checkin_with_fallback(account: &Account) -> Result<crate::api::doubao_types::DoubaoCheckinData> {
+/// - `710012001`：登录已过期，须重新登录；
+/// - `710010702`：系统错误，实测多为账号 Cookie 会话在服务端已失效（客户端换发新会话后旧会话作废）。
+fn is_doubao_session_error(err: &str) -> bool {
+    err.contains("710012001") || err.contains("710010702") || err.contains("登录已过期")
+}
+
+/// 豆包签到：优先使用账号自身 Cookie，失败且疑似会话失效时回读客户端实时 Cookie 重试。
+///
+/// 账号 Cookie 应通过「从豆包客户端导入」获得（含 `msToken` / `tt_scid` 的完整客户端登录态）。
+/// 但豆包客户端重新登录/升级时会换发会话，旧会话被服务端作废，表现为签到恒定返回
+/// `710010702` / `710012001`。此时若本机客户端当前登录的正是该账号，直接取其实时
+/// Cookie 重试，成功后把新 Cookie 写回账号，后续无需用户手动重新导入。
+///
+/// 返回值第二项为「重试后生效的新 Cookie」，调用方需写回账号。
+async fn checkin_with_fallback(
+    account: &Account,
+) -> Result<(crate::api::doubao_types::DoubaoCheckinData, Option<String>)> {
     println!(
         "[DEBUG][doubao-checkin] 开始签到: account='{}' user_id='{}' cookie_len={}",
         account.name, account.user_id, account.cookies.len()
     );
     let client = DoubaoApiClient::new(&account.cookies)?;
-    match client.checkin().await {
+    let first_err = match client.checkin().await {
         Ok(data) => {
             println!(
                 "[DEBUG][doubao-checkin] 签到成功: account='{}'",
                 account.name
             );
-            Ok(data)
+            return Ok((data, None));
+        }
+        Err(e) => e,
+    };
+    println!(
+        "[WARN][doubao-checkin] 签到失败: account='{}' err={}",
+        account.name, first_err
+    );
+
+    if !is_doubao_session_error(&first_err.to_string()) {
+        return Err(first_err);
+    }
+
+    // 会话疑似失效：尝试用豆包客户端实时 Cookie 重试
+    let login = match crate::doubao_client::read_client_login() {
+        Ok(v) => v,
+        Err(e) => {
+            println!(
+                "[WARN][doubao-checkin] 读取豆包客户端登录态失败，无法重试: {}",
+                e
+            );
+            return Err(first_err);
+        }
+    };
+    if login.user_id.trim() != account.user_id.trim() {
+        println!(
+            "[INFO][doubao-checkin] 客户端当前登录账号({}) 与账号({}) 不一致，不做重试",
+            login.user_id, account.user_id
+        );
+        return Err(first_err);
+    }
+
+    println!(
+        "[INFO][doubao-checkin] 使用豆包客户端实时 Cookie 重试签到: account='{}'",
+        account.name
+    );
+    let retry_client = DoubaoApiClient::new(&login.cookies)?;
+    match retry_client.checkin().await {
+        Ok(data) => {
+            println!(
+                "[INFO][doubao-checkin] 客户端 Cookie 重试成功: account='{}'",
+                account.name
+            );
+            Ok((data, Some(login.cookies)))
         }
         Err(e) => {
             println!(
-                "[WARN][doubao-checkin] 签到失败: account='{}' err={}",
+                "[WARN][doubao-checkin] 客户端 Cookie 重试仍失败: account='{}' err={}",
                 account.name, e
             );
-            Err(e)
+            Err(first_err)
         }
     }
 }
@@ -256,12 +312,32 @@ impl AccountManager {
         self.save_store()
     }
 
+    /// 用客户端实时 Cookie 覆盖账号凭证（会话被服务端作废后自动回写）。
+    fn update_doubao_cookies(&mut self, account_id: &str, cookies: &str) -> Result<()> {
+        let Some(account) = self.store.accounts.iter_mut().find(|a| a.id == account_id) else {
+            return Ok(());
+        };
+        if account.cookies == cookies {
+            return Ok(());
+        }
+        account.cookies = cookies.to_string();
+        account.last_cookie_renewal_at = Some(chrono::Utc::now().timestamp());
+        println!(
+            "[INFO][doubao-checkin] 已用客户端实时 Cookie 刷新账号凭证: account='{}'",
+            account.name
+        );
+        self.save_store()
+    }
+
     pub async fn doubao_checkin_status(&mut self, account_id: &str) -> Result<DoubaoCheckinView> {
         let account = self.get_account(account_id)?;
         self.require_doubao(&account)?;
 
         match checkin_with_fallback(&account).await {
-            Ok(data) => {
+            Ok((data, refreshed)) => {
+                if let Some(cookies) = refreshed {
+                    self.update_doubao_cookies(account_id, &cookies)?;
+                }
                 let view = DoubaoCheckinView::from(data);
                 self.record_doubao_checkin_cache(account_id, Some(&view), None)?;
                 Ok(view)
@@ -280,14 +356,17 @@ impl AccountManager {
         let account = self.get_account(account_id)?;
         self.require_doubao(&account)?;
 
-        let data = match checkin_with_fallback(&account).await {
-            Ok(d) => d,
+        let (data, refreshed) = match checkin_with_fallback(&account).await {
+            Ok(v) => v,
             Err(e) => {
                 // 失败也落盘（累计当天失败次数），前端徽章显示「签到失败 +N」
                 let _ = self.record_doubao_checkin_cache(account_id, None, Some(e.to_string()));
                 return Err(e);
             }
         };
+        if let Some(cookies) = refreshed {
+            self.update_doubao_cookies(account_id, &cookies)?;
+        }
         let view = DoubaoCheckinView::from(data);
 
         println!(
