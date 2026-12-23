@@ -6,7 +6,7 @@
 
 TRAE CN / TraeWork CN / 国际版 Trae / 豆包 多账号管理小工具
 
-[![Version](https://img.shields.io/badge/version-1.0.4-blue?style=flat-square)](https://github.com/marscey/trae-jumper/releases)
+[![Version](https://img.shields.io/badge/version-1.0.5-blue?style=flat-square)](https://github.com/marscey/trae-jumper/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey?style=flat-square)](#-系统要求)
 [![Build](https://img.shields.io/github/actions/workflow/status/marscey/trae-jumper/build.yml?style=flat-square)](https://github.com/marscey/trae-jumper/actions)
 [![License](https://img.shields.io/badge/license-MIT-orange?style=flat-square)](#-免责声明)
@@ -29,7 +29,7 @@ TraeJumper 是一款面向 TRAE 系列 IDE 用户的多账号管理桌面工具�
 
 - **双账号体系**：同时支持 **TRAE 系列**（CN / Work / 国际版）与 **豆包（Doubao）** 桌面客户端账号，Tab 切换独立管理、批量操作仅作用于当前平台
 - **TRAE 账号添加方式**：内嵌 WebView 无痕登录（HttpOnly Cookies 自动捕获用于续签）/ OAuth Native 授权（EC P-256 + PKCE，ExchangeToken 签发 14 天 access\_token + 180 天 refresh\_token）/ 手动 Token
-- **豆包账号添加方式**：**从豆包客户端读取**（推荐，一键导入客户端登录态）/ 手动粘贴 Cookie 串
+- **豆包账号添加方式**：**从豆包客户端读取**（推荐，一键导入客户端登录态，支持 macOS / Windows）/ 手动粘贴 Cookie 串
 - **一键切换 TRAE 账号**：自动关闭客户端 → 清除旧登录态 → 写入新账号 → 重新打开；切换前 entitlement 校验 Token 有效性，死 Token 自动 cookies 续签；跨客户端冲突检测（防止互踢顶号，可 force 强制切换）
 - **登录来源打标**：账号卡片显示来源标签（TRAE 客户端读取 / 豆包客户端读取 / OAuth 授权 / WebView 登录 / 手动 Token | Cookie）
 - **批量操作**：选中多个账号后批量刷新、批量签到、批量删除，选中优先（未选=当前平台全量，已选=交集）；Tab 切换自动清空跨 Tab 选中集；**批量刷新/签到仅作用于当前 Tab 平台，批量签到前二次确认并显示实际待签数量**
@@ -41,14 +41,15 @@ TraeJumper 是一款面向 TRAE 系列 IDE 用户的多账号管理桌面工具�
 - **手动续签写回**：主动触发续签并写给客户端（无需等待 Token 过期，用于测试和应急）
 - **多客户端让位逻辑**：新版自管理客户端（OAuth refresh token 架构）活跃账号完全让位，TraeJumper 不调用 GetUserToken，防止误作废旧 Token 导致客户端登出
 - **切换账号 Token 有效性守卫**：写入前先用 entitlement 接口校验 Token 存活，死 Token 时先尝试 cookies 续签；绝不把失效 Token 写入客户端
-- **Token 过期状态细化**：客户端登录中（让位）/ 正常（>3h）/ 即将过期（<3h）+ 相对时长 / 已过期（红色加粗）
+- **Token 过期状态细化**：客户端登录中（让位）/ 正常（>3h）/ 即将过期（<3h）+ 相对时长 / 已过期（红色加粗）/ 需重新登录（OAuth 凭证已失效）
 - **OAuth 凭证面板**：账号详情、卡片、列表项显示 RefreshToken 有效期；`UpdateToken` 弹窗支持 OAuth 授权刷新
 
 **签到系统（TRAE + 豆包）**
 
 - **TRAE 签到**：虚拟设备档案（session-id / market-user-id / device-id / device-brand）模拟独立设备每日签到；设备 ID 双策略 + 风控自愈（自动检测并重生非法 device-id）
-- **豆包签到**：使用账号自身登录态每日签到（导入后由 TJ 自管理，不依赖豆包客户端当前登录账号）；应用启动或手动刷新时按需触发
-- 批量签到带账号专属随机延迟防风控；自动签到（默认 22:00）防跨零点 + 内存去重；签到期间全屏 loading 遮罩
+- **豆包签到**：使用账号自身登录态每日签到（导入后由 TJ 自管理，不依赖豆包客户端当前登录账号）；**仅在手动签到与定时自动签到时发起，不在应用启动或普通刷新时请求**，降低触发频率限制的风险
+- **豆包签到状态按天展示**：卡片只显示当天结论（未签到 / 已签到 / 签到失败，连续失败显示 +N），连续天数与奖励额度收进悬停提示，跨天自动回到「未签到」
+- 批量签到带账号专属随机延迟防风控；自动签到（默认 22:00）防跨零点 + 内存去重，**同时覆盖 TRAE 与豆包账号**；签到期间全屏 loading 遮罩
 
 **使用量监控**
 
@@ -60,6 +61,7 @@ TraeJumper 是一款面向 TRAE 系列 IDE 用户的多账号管理桌面工具�
 **自动刷新**
 
 - 默认开启，每 10 分钟定时拉取账号使用量和积分数据
+- **豆包账号额度同样纳入自动刷新**（只读额度查询，不涉及签到接口）
 - 设置页可关闭或调整间隔（5/10/30/60 分钟）
 - 后端 tokio interval 驱动，不依赖前端 setInterval，电脑睡眠唤醒后立即生效
 - 乐观更新 + 失败回滚，不闪屏
@@ -116,7 +118,7 @@ TraeJumper 是一款面向 TRAE 系列 IDE 用户的多账号管理桌面工具�
 | macOS   | 10.15+  |
 
 > \[!NOTE]
-> TRAE 账号需已安装任意一种 TRAE 客户端（TRAE CN / TraeWork CN / 国际版）。豆包账号需已安装豆包桌面客户端（macOS 首次读取需授权系统钥匙串）。
+> TRAE 账号需已安装任意一种 TRAE 客户端（TRAE CN / TraeWork CN / 国际版）。豆包账号需已安装豆包桌面客户端（macOS 首次读取需授权系统钥匙串；Windows 读取前需先完全退出豆包客户端）。
 
 ## 📦 安装
 
@@ -124,8 +126,8 @@ TraeJumper 是一款面向 TRAE 系列 IDE 用户的多账号管理桌面工具�
 
 前往 [Releases](https://github.com/marscey/trae-jumper/releases) 页面下载对应平台的安装包：
 
-- **macOS**：`TraeJumper-1.0.4-mac-arm64.dmg` / `TraeJumper-1.0.4-mac-x64.dmg`
-- **Windows**：`TraeJumper-1.0.4-win-x64-setup.exe`
+- **macOS**：`TraeJumper-1.0.5-mac-arm64.dmg` / `TraeJumper-1.0.5-mac-x64.dmg`
+- **Windows**：`TraeJumper-1.0.5-win-x64-setup.exe`
 
 ### 从源码构建
 
@@ -175,7 +177,7 @@ npm run version:sync          # 改 package.json 后同步
 
 **豆包账号**
 
-- **从豆包客户端读取（推荐）**：添加账号 → **豆包 Tab** → **从豆包客户端读取**，一键导入豆包客户端当前登录账号（首次需按系统提示授权访问）
+- **从豆包客户端读取（推荐）**：添加账号 → **豆包 Tab** → **从豆包客户端读取**，一键导入豆包客户端当前登录账号（macOS 首次需按系统提示授权；Windows 需先完全退出豆包客户端，否则会提示并提供一键退出）
 - **手动粘贴 Cookie**：登录豆包网页版 → F12 → Application → Cookies → 复制完整 cookie 串
 
 **获取 Token 的方法：**
@@ -246,8 +248,15 @@ npm run version:sync          # 改 package.json 后同步
 **自动签到**
 
 - 设置页 **自动签到** 区域，开启开关并设置触发时间点（默认 22:00）
+- **同时覆盖 TRAE 与豆包账号**，到点后自动为今日尚未签到的账号签到
 - 防跨零点：预留 2 分钟缓冲，每个账号签到前延迟取 min(随机延迟, 剩余时间/剩余待签到数)
 - 内存去重：同一天只执行一次
+
+**豆包签到状态**
+
+- 卡片只展示当天结论：未签到 / 已签到 / 签到失败（当天连续失败显示 +N）
+- 悬停可查看失败原因、连续签到天数与本次奖励额度
+- 签到结果保存在本地，重启应用不会丢失；跨天自动回到「未签到」
 
 **签到设备管理**
 
@@ -301,6 +310,10 @@ sudo xattr -rd com.apple.quarantine /Applications/TraeJumper.app
 
 第一次点击「从豆包客户端读取」时，系统会弹窗请求授权访问豆包客户端的数据。请点 **始终允许**，后续不再弹窗。
 
+### Windows 读取豆包客户端提示数据被占用
+
+Windows 下豆包客户端运行时会独占锁定其数据文件，读取前需先**完全退出豆包客户端**（含托盘图标）。若未退出直接读取，弹窗会提示并提供「退出豆包并重试」按钮，点击后自动关闭客户端并重新读取，登录态不会丢失。
+
 ### 豆包签到失败（提示系统错误）
 
 通常为豆包服务端的账号维度和频率限制。建议等待一段时间（数小时至数天）后再试，或避免频繁请求。TraeJumper 已避免高频轮询签到接口，以减少触发限制的可能。
@@ -315,6 +328,10 @@ sudo xattr -rd com.apple.quarantine /Applications/TraeJumper.app
 
 ExchangeToken 签发新 RefreshToken 时旧的**立即失效**（OAuth 标准一次性行为）。如果手动恢复了旧的 `accounts.json` 备份，里面存的 RefreshToken 可能已被轮换作废。重新走一遍 OAuth 授权登录即可。
 
+### OAuth 账号显示「需重新登录」
+
+OAuth 授权账号与客户端共用登录凭证。若在 TRAE 客户端中**退出该账号**，服务端会作废对应凭证，TraeJumper 侧就会标记「需重新登录」，此时续签不会生效。重新走一遍 OAuth 授权登录即可恢复，无需删除账号。
+
 ### Windows 下进程检测失败
 
 `machine.rs` 依赖 `tasklist` 枚举进程。如果 Trae 进程名变更或被混淆，检测可能失败。请确认已安装的是正版 TRAE CN / TraeWork CN 客户端。
@@ -325,6 +342,7 @@ ExchangeToken 签发新 RefreshToken 时旧的**立即失效**（OAuth 标准一
 - **后端**：Tauri 2 / Rust / Tokio / Reqwest / Serde / PBKDF2
 - **加密**：AES-128-CBC + SHA-512 + PBKDF2-HMAC-SHA1
 - **macOS 集成**：Chromium Cookie 本地读取（系统钥匙串授权）
+- **Windows 集成**：Chromium Cookie 本地读取（系统数据保护授权）
 - **平台**：Windows（NSIS/MSI）、macOS（DMG）
 - **自动更新**：Tauri Updater 2 + Ed25519 签名校验
 
@@ -353,7 +371,7 @@ trae-jumper/
 │   │   │   ├── doubao_types.rs     # 豆包 API 响应类型
 │   │   │   ├── types.rs            # TRAE API 响应类型
 │   │   │   └── mod.rs
-│   │   ├── doubao_client.rs # macOS 豆包客户端登录态读取
+│   │   ├── doubao_client.rs # 豆包客户端登录态读取（macOS 钥匙串 / Windows 系统数据保护）
 │   │   ├── crypto.rs        # 加密解密（AES-128-CBC + SHA-512，兼容 TRAE storage.json）
 │   │   ├── trae_app.rs      # 应用变体管理（CN / WORK / 国际版，端点、bundle path、key 格式）
 │   │   ├── machine.rs       # 机器码 + 进程检测（ps / osascript / registry）
@@ -372,6 +390,33 @@ trae-jumper/
 ```
 
 ## 📋 更新日志
+
+### v1.0.5（2026-12-14）— Windows 豆包客户端读取 + 豆包签到按天展示 + OAuth 账号状态修复
+
+[完整 Release Notes →](notes/RELEASE_NOTES_v1.0.5.md)
+
+**✨ 新功能**
+
+- **Windows 豆包客户端读取**：从豆包桌面客户端一键读取登录态现已支持 Windows
+- **一键退出豆包并重试**：Windows 下客户端运行中读取会被占用，弹窗提供一键关闭客户端并重新读取
+- **豆包签到状态按天展示**：卡片只显示「未签到 / 已签到 / 签到失败 +N」，不再显示无法判断今天的「已签 N 天」
+- **自动签到覆盖豆包**：设置页自动签到同时作用于 TRAE 与豆包账号，结果落盘并在卡片显示
+- **豆包额度纳入自动刷新**：自动刷新时同步更新豆包额度（只读查询，不涉及签到）
+- **「需重新登录」状态**：OAuth 授权账号凭证失效后明确标记，并隐藏无效续签操作，重新授权即可恢复
+- **OAuth 账号使用提示**：添加账号、切换账号、来源标签悬停三处提示「在客户端退出该账号会导致凭证失效」
+
+**🔧 问题修复**
+
+- 修复 OAuth 授权账号切换到 TRAE 客户端后不显示「当前激活」标识的问题
+- 修复 OAuth 凭证失效后后台持续无效续签、日志反复报错的问题
+- 修复添加账号弹窗在窗口较矮时内容被裁切的问题（中部可滚动 + 错误提示固定显示）
+- 修复豆包卡片重启后签到状态空白、无法区分「未签到」与「未加载」的问题
+- 豆包签到不再随应用启动/普通刷新发起请求，只在实际签到时触发
+
+**🎨 界面优化**
+
+- 四种登录方式说明区样式统一，「推荐」标识移至卡片右上角
+- 豆包客户端读取提示按平台区分（Windows 先退出客户端 / macOS 钥匙串授权）
 
 ### v1.0.4（2026-12-09）— 豆包账号体系 + 设置页重构 + 签到风控优化
 

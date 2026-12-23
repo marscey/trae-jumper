@@ -375,6 +375,36 @@ impl Default for CheckinConfig {
     }
 }
 
+/// 豆包当日签到结果（持久化缓存）。
+///
+/// D10 签到接口「调用即签到」，不能为了展示状态而频繁请求；
+/// 因此把每次签到的结论持久化到账号上，界面按 `date` 判断是否属于今天，
+/// 跨天后自然视为「未签到」。后端自动签到成功后前端也能立即读到结果。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DoubaoCheckinCache {
+    /// 本地自然日 YYYY-MM-DD
+    #[serde(default)]
+    pub date: String,
+    /// 当天是否签到成功
+    #[serde(default)]
+    pub checked_in: bool,
+    /// 当天累计请求失败次数（≥2 时界面显示「签到失败 +N」）
+    #[serde(default)]
+    pub fail_count: u32,
+    /// 失败原因（最近一次）
+    #[serde(default)]
+    pub error: Option<String>,
+    /// 连续签到天数（成功时，仅悬停提示展示）
+    #[serde(default)]
+    pub continuous_days: i32,
+    /// 本次奖励额度（成功时）
+    #[serde(default)]
+    pub reward_amount: i64,
+    /// 服务端返回的签到日期（成功时）
+    #[serde(default)]
+    pub checkin_date: Option<String>,
+}
+
 /// 账号信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Account {
@@ -458,6 +488,14 @@ pub struct Account {
     /// OAuth 登录时 ExchangeToken 的真实 host（AuthCode callback 返回的，Refresh Flow 必须复用同一个 host）
     #[serde(default)]
     pub oauth_host: Option<String>,
+    /// OAuth refresh_token 已被服务端作废（如用户在客户端退出登录触发撤销），
+    /// 本地记录的有效期只是假象，ExchangeToken 恒 401。置 true 后停止自动续签，
+    /// 前端显示"需重新登录"，重新授权成功时清除。
+    #[serde(default)]
+    pub oauth_relogin_required: bool,
+    /// 最近一次 OAuth refresh 失败时间戳（秒，前端展示用）
+    #[serde(default)]
+    pub oauth_refresh_failed_at: Option<i64>,
     /// per-account 覆盖：自动续签写回客户端后是否重启 Trae 客户端
     /// None = 跟随 CheckinConfig.auto_restart_after_refresh 总开关
     /// Some(true/false) = 强制开启/关闭（覆盖总开关）
@@ -472,6 +510,10 @@ pub struct Account {
     /// 实时数据走 `get_doubao_quota` 命令）。
     #[serde(default)]
     pub doubao_snapshot: Option<DoubaoQuotaView>,
+
+    /// 豆包当日签到结果缓存（仅 Doubao 平台；避免为展示状态重复请求签到接口）
+    #[serde(default)]
+    pub doubao_checkin_cache: Option<DoubaoCheckinCache>,
 }
 
 impl Account {
@@ -516,9 +558,12 @@ impl Account {
             oauth_device_id: None,
             oauth_machine_id: None,
             oauth_host: None,
+            oauth_relogin_required: false,
+            oauth_refresh_failed_at: None,
             restart_after_refresh_override: None,
             platform: AccountPlatform::Trae,
             doubao_snapshot: None,
+            doubao_checkin_cache: None,
         }
     }
 
@@ -540,6 +585,55 @@ impl Account {
             .unwrap_or_else(|| "免费体验".to_string());
         acc.doubao_snapshot = snapshot;
         acc
+    }
+
+    /// 可识别本账号的 Trae userId 集合。
+    ///
+    /// 背景：Trae 服务端正在做 UID 融合（uidFusionInfo），同一账号可能同时存在
+    /// oldUid（JWT data.id / 客户端 cloudide userId）与 newUid/businessUid（GetUserInfo
+    /// 返回的业务 uid）两套标识。账号库的 user_id 存哪个取决于入库时机，与客户端
+    /// storage.json 中的 userId 可能不一致（字符串严格相等会失配）。
+    /// 这里返回两个候选：user_id 主字段 + JWT data.id（若可解析且不同）。
+    pub fn trae_user_ids(&self) -> Vec<String> {
+        let mut ids = vec![self.user_id.clone()];
+        if let Some(token) = self.jwt_token.as_deref().filter(|t| !t.is_empty()) {
+            if let Ok(payload) = crate::oauth::decode_jwt_payload(token) {
+                if let Some(jwt_id) = payload
+                    .get("data")
+                    .and_then(|d| d.get("id"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty() && *s != self.user_id)
+                {
+                    ids.push(jwt_id.to_string());
+                }
+            }
+        }
+        ids
+    }
+
+    /// 判断客户端登录态的 userId 是否属于本账号（兼容 UID 融合的双 uid 失配）。
+    /// 供"客户端活跃判定 / 401 归属仲裁 / token 回同步"等所有 user_id 匹配点统一使用。
+    pub fn matches_trae_user(&self, client_user_id: &str) -> bool {
+        !client_user_id.is_empty() && self.trae_user_ids().iter().any(|id| id == client_user_id)
+    }
+
+    /// 写入客户端 storage.json 时应使用的 userId：优先 JWT data.id（客户端原生
+    /// cloudide 使用的标识，与 uidFusionInfo.oldUid 一致），无法解析时退回 user_id。
+    /// 直接写 data.id 可避免客户端启动后再做 UID 融合纠正造成的失配窗口。
+    pub fn client_write_user_id(&self) -> String {
+        if let Some(token) = self.jwt_token.as_deref().filter(|t| !t.is_empty()) {
+            if let Ok(payload) = crate::oauth::decode_jwt_payload(token) {
+                if let Some(jwt_id) = payload
+                    .get("data")
+                    .and_then(|d| d.get("id"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    return jwt_id.to_string();
+                }
+            }
+        }
+        self.user_id.clone()
     }
 }
 
@@ -604,6 +698,10 @@ pub struct AccountBrief {
     /// 用于前端展示"长期凭证有效期"（实测约 180 天）。
     #[serde(default)]
     pub oauth_refresh_expired_at: Option<String>,
+    /// OAuth refresh_token 已被服务端作废，需重新授权登录（前端显示"需重新登录"，
+    /// 隐藏续签按钮，后端停止自动续签）
+    #[serde(default)]
+    pub oauth_relogin_required: bool,
     /// Token 过期时间
     pub token_expired_at: Option<String>,
     /// 上次通过 cookies 续签 token 的时间戳（秒）。cookies 本身无明确过期时间，
@@ -627,6 +725,9 @@ pub struct AccountBrief {
     /// 豆包自动轮询暂停期间，前端用它展示上次已知额度，无需再次请求 D2/D3。
     #[serde(default)]
     pub doubao_quota: Option<DoubaoQuotaView>,
+    /// 豆包当日签到结果（投影自 `Account.doubao_checkin_cache`），跨天由前端判定为未签到
+    #[serde(default)]
+    pub doubao_checkin_cache: Option<DoubaoCheckinCache>,
 }
 
 impl From<&Account> for AccountBrief {
@@ -646,6 +747,7 @@ impl From<&Account> for AccountBrief {
             has_cookies: !account.cookies.is_empty(),
             oauth_enabled: account.oauth_enabled,
             oauth_refresh_expired_at: account.oauth_refresh_expired_at.clone(),
+            oauth_relogin_required: account.oauth_relogin_required,
             token_expired_at: account.token_expired_at.clone(),
             last_cookie_renewal_at: account.last_cookie_renewal_at,
             login_source: account.login_source,
@@ -653,6 +755,7 @@ impl From<&Account> for AccountBrief {
             restart_after_refresh_override: account.restart_after_refresh_override,
             platform: account.platform,
             doubao_quota: account.doubao_snapshot.clone(),
+            doubao_checkin_cache: account.doubao_checkin_cache.clone(),
         }
     }
 }
@@ -675,6 +778,7 @@ impl AccountBrief {
             has_cookies: !account.cookies.is_empty(),
             oauth_enabled: account.oauth_enabled,
             oauth_refresh_expired_at: account.oauth_refresh_expired_at.clone(),
+            oauth_relogin_required: account.oauth_relogin_required,
             token_expired_at: account.token_expired_at.clone(),
             last_cookie_renewal_at: account.last_cookie_renewal_at,
             login_source: account.login_source,
@@ -682,6 +786,7 @@ impl AccountBrief {
             restart_after_refresh_override: account.restart_after_refresh_override,
             platform: account.platform,
             doubao_quota: account.doubao_snapshot.clone(),
+            doubao_checkin_cache: account.doubao_checkin_cache.clone(),
         }
     }
 }

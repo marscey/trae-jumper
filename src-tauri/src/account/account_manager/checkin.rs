@@ -406,13 +406,17 @@ impl AccountManager {
             return Ok(0);
         }
 
-        // 快照：有 token 的账号
+        // 快照：TRAE 账号（有 token）与豆包账号（有 cookies）
         let snapshot: Vec<(String, String)> = self.store.accounts.iter()
-            .filter(|a| a.jwt_token.is_some())
+            .filter(|a| a.platform == AccountPlatform::Trae && a.jwt_token.is_some())
+            .map(|a| (a.id.clone(), a.name.clone()))
+            .collect();
+        let doubao_snapshot: Vec<(String, String)> = self.store.accounts.iter()
+            .filter(|a| a.platform == AccountPlatform::Doubao && !a.cookies.is_empty())
             .map(|a| (a.id.clone(), a.name.clone()))
             .collect();
 
-        if snapshot.is_empty() {
+        if snapshot.is_empty() && doubao_snapshot.is_empty() {
             self.last_auto_checkin_date = Some(today);
             return Ok(0);
         }
@@ -433,13 +437,12 @@ impl AccountManager {
             }
         }
 
+        // TRAE 账号全部已签到时不再提前 return：豆包账号仍需继续处理
         if pending.is_empty() {
-            println!("[INFO][auto-checkin] 所有账号今日已签到");
-            self.last_auto_checkin_date = Some(today);
-            return Ok(0);
+            println!("[INFO][auto-checkin] TRAE 账号今日均已签到");
+        } else {
+            println!("[INFO][auto-checkin] 需签到 {} 个 TRAE 账号", pending.len());
         }
-
-        println!("[INFO][auto-checkin] 需签到 {} 个账号", pending.len());
 
         // 逐个签到，动态调整延迟确保不跨零点
         let total = pending.len();
@@ -494,8 +497,58 @@ impl AccountManager {
             }
         }
 
+        // ===== 豆包账号自动签到（D10 调用即签到，无独立状态查询）=====
+        let doubao_total = doubao_snapshot.len();
+        if doubao_total > 0 {
+            println!("[INFO][auto-checkin] 开始豆包自动签到，账号 {} 个", doubao_total);
+            for (idx, (account_id, account_name)) in doubao_snapshot.into_iter().enumerate() {
+                // 账号之间随机延迟，避免集中请求（首个账号不等待）
+                if idx > 0 {
+                    let remaining = (doubao_total - idx) as u64;
+                    let remaining_available = available_secs.saturating_sub(consumed_secs);
+                    let max_allowable = remaining_available / remaining.max(1);
+                    if max_allowable > 0 {
+                        // rng 限制在独立作用域内，避免 ThreadRng（非 Send）跨越下方 await
+                        let delay_secs = {
+                            let mut rng = rand::thread_rng();
+                            rng.gen_range(config.claim_delay_min..=config.claim_delay_max)
+                                .min(max_allowable)
+                        };
+                        if delay_secs > 0 {
+                            println!("[INFO][auto-checkin] 等待 {} 秒后签到豆包: {}", delay_secs, account_name);
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(delay_secs + 5),
+                                tokio::time::sleep(std::time::Duration::from_secs(delay_secs)),
+                            ).await;
+                            consumed_secs += delay_secs;
+                        }
+                    }
+                }
+
+                match self.doubao_checkin(&account_id).await {
+                    Ok(v) if v.checked_in => {
+                        done += 1;
+                        println!(
+                            "[INFO][auto-checkin] 豆包签到成功: {}（连续 {} 天，+{} 额度）",
+                            account_name, v.continuous_days, v.reward_amount
+                        );
+                    }
+                    Ok(_) => {
+                        println!("[WARN][auto-checkin] 豆包签到未生效: {}（接口返回未签到）", account_name);
+                    }
+                    Err(e) => {
+                        println!("[WARN][auto-checkin] 豆包签到失败 {}: {}", account_name, e);
+                    }
+                }
+            }
+        }
+
         self.last_auto_checkin_date = Some(today);
-        println!("[INFO][auto-checkin] 自动签到完成，成功 {}/{}", done, total);
+        println!(
+            "[INFO][auto-checkin] 自动签到完成，成功 {}/{}",
+            done,
+            total + doubao_total
+        );
         Ok(done)
     }
 

@@ -147,7 +147,7 @@ impl AccountManager {
             .filter_map(|v| {
                 self.read_client_login(Some(v))
                     .ok()
-                    .filter(|l| !l.user_id.is_empty() && l.user_id == account.user_id)
+                    .filter(|l| !l.user_id.is_empty() && account.matches_trae_user(&l.user_id))
                     .map(|_| v.display_name.to_string())
             })
             .collect();
@@ -196,10 +196,12 @@ impl AccountManager {
         }
 
         // 构建 Trae IDE 登录信息
+        // userId 用 JWT data.id（客户端 cloudide 原生标识），避免 UID 融合账号
+        // 写入 businessUid 后被客户端自管刷新纠正回 oldUid 造成活跃判定失配
         let login_info = crate::machine::TraeLoginInfo {
             token,
             refresh_token: if account.oauth_enabled { account.oauth_refresh_token.clone() } else { None },
-            user_id: account.user_id.clone(),
+            user_id: account.client_write_user_id(),
             email: account.email.clone(),
             username: account.name.clone(),
             avatar_url: account.avatar_url.clone(),
@@ -441,12 +443,12 @@ impl AccountManager {
                 None => continue,
             };
 
-            // 找到账号库中匹配 user_id 的账号
+            // 找到账号库中匹配的账号（matches_trae_user 兼容 UID 融合双标识）
             let account_id = self
                 .store
                 .accounts
                 .iter()
-                .find(|a| a.user_id == login.user_id)
+                .find(|a| a.matches_trae_user(&login.user_id))
                 .map(|a| a.id.clone());
 
             let Some(account_id) = account_id else {
@@ -555,7 +557,7 @@ impl AccountManager {
                 .store
                 .accounts
                 .iter()
-                .find(|a| a.user_id == *uid),
+                .find(|a| a.matches_trae_user(uid)),
             None => None,
         };
 

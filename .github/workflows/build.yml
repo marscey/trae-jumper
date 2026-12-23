@@ -54,7 +54,9 @@ jobs:
 
   macos-x64:
     if: ${{ inputs.platform == 'all' || inputs.platform == 'macos-x64' }}
-    runs-on: macos-latest
+    # macos-latest 现为 arm64 池，两个 macOS job 同池会互相排队导致 x64 长时间分不到 runner；
+    # Intel 架构改用官方标准 Intel 标签，走独立 runner 池
+    runs-on: macos-15-intel
     permissions:
       contents: write
     steps:
@@ -111,7 +113,8 @@ jobs:
             src-tauri/target/release/bundle/nsis/TraeJumper-${{ inputs.version }}-win-x64-setup.exe.sig
 
   release:
-    if: ${{ inputs.create_release && always() }}
+    # 仅当三个平台构建全部成功才创建 Release；避免部分任务失败时生成缺产物的残缺草稿
+    if: ${{ inputs.create_release && success() }}
     needs: [macos-arm64, macos-x64, windows-x64]
     runs-on: ubuntu-latest
     permissions:
@@ -121,11 +124,24 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: Resolve release notes
+        run: |
+          NOTES_FILE="notes/RELEASE_NOTES_v${{ inputs.version }}.md"
+          if [ -f "$NOTES_FILE" ]; then
+            echo "使用 $NOTES_FILE 作为发版说明"
+            cp "$NOTES_FILE" release-notes.md
+          else
+            echo "未找到 $NOTES_FILE，使用默认说明"
+            printf 'TraeJumper %s 发布\n' "${{ inputs.version }}" > release-notes.md
+          fi
+          echo "发版说明共 $(wc -l < release-notes.md) 行"
+          # 更新元数据用精简条目版，兼容尚不支持 Markdown 渲染的旧版本弹窗
+          python3 scripts/simplify-release-notes.py release-notes.md updater-notes.md
       - name: Merge updater latest.json
         run: |
           python3 scripts/merge-updater-json.py \
             --version "${{ inputs.version }}" \
-            --notes "TraeJumper ${{ inputs.version }} 发布" \
+            --notes "$(cat updater-notes.md)" \
             --repo "${{ github.repository }}" \
             --out latest.json \
             darwin-aarch64=TraeJumper-${{ inputs.version }}-mac-arm64.app.tar.gz "$(find artifacts -path '*macos-arm64*' -name '*.sig' | head -n 1)" \
@@ -142,6 +158,6 @@ jobs:
           gh release create "v${{ inputs.version }}" \
             --repo "${{ github.repository }}" \
             --title "TraeJumper v${{ inputs.version }}" \
-            --notes "TraeJumper ${{ inputs.version }} 发布" \
+            --notes-file release-notes.md \
             --draft \
             $FILES ./latest.json

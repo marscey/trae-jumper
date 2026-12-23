@@ -1,7 +1,10 @@
+import type { ReactNode } from "react";
+
 interface ConfirmModalProps {
   isOpen: boolean;
   title: string;
-  message: string;
+  /** 支持字符串或自定义 JSX（如带样式的警示块） */
+  message: string | ReactNode;
   confirmText?: string;
   cancelText?: string;
   type?: "danger" | "warning" | "info";
@@ -35,7 +38,11 @@ export function ConfirmModal({
       <div className={`confirm-modal confirm-${type}`} onClick={(e) => e.stopPropagation()}>
         <div className="confirm-icon">{icon || icons[type]}</div>
         <h3 className="confirm-title">{title}</h3>
-        <p className="confirm-message">{message}</p>
+        {typeof message === "string" ? (
+          <p className="confirm-message">{message}</p>
+        ) : (
+          <div className="confirm-message">{message}</div>
+        )}
         <div className="confirm-actions">
           <button className="confirm-btn cancel" onClick={onCancel}>
             {cancelText}
