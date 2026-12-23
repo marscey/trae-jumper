@@ -112,13 +112,25 @@ impl AccountManager {
             let oauth_machine_id = item.get("oauth_machine_id").and_then(|v| v.as_str().map(|s| s.to_string()));
             let oauth_host = item.get("oauth_host").and_then(|v| v.as_str().map(|s| s.to_string()));
 
+            // 定位存量账号：优先 (platform, user_id)，回退 (platform, name)。
+            // 为什么需要 name 兜底：refresh_account_info 曾用 entitlement 的 user_id 覆盖账号主键，
+            // 存量账号的 user_id 可能与导出文件不一致，只按 user_id 匹配会全部落空 → 补丁静默失效。
+            let existing_index = self.find_import_target(exported_platform, &exported_user_id, &exported_name);
+            let mut created_id: Option<String> = None;
+
             // 优先使用 Token 添加（Token 方式更稳定，且不依赖 cookies）
-            let add_success = if !token.is_empty() {
+            // 存量账号直接进入补丁阶段，不再调用新增接口（避免重复建号 / Token 过期时报错中断）
+            let add_success = if existing_index.is_some() {
+                true
+            } else if !token.is_empty() {
                 let cookies_opt = if cookies.is_empty() { None } else { Some(cookies.clone()) };
                 let preferred_name = if exported_name.is_empty() { None } else { Some(exported_name.clone()) };
                 // 使用导出的来源标记，而不是硬编码 ManualToken
                 match self.add_account_by_token(token.clone(), cookies_opt, preferred_name, exported_login_source).await {
-                    Ok(_) => true,
+                    Ok(acc) => {
+                        created_id = Some(acc.id.clone());
+                        true
+                    }
                     Err(e) => {
                         let err_str = e.to_string();
                         if err_str.contains("已存在") {
@@ -168,6 +180,7 @@ impl AccountManager {
                                 if already_exists {
                                     true
                                 } else {
+                                    created_id = Some(fallback_account.id.clone());
                                     self.store.accounts.push(fallback_account);
                                     if self.store.active_account_id.is_none() {
                                         self.store.active_account_id = Some(self.store.accounts.last().unwrap().id.clone());
@@ -184,7 +197,10 @@ impl AccountManager {
                 if exported_platform == AccountPlatform::Doubao {
                     // 豆包账号：纯 Cookie 会话，走豆包新增校验；网络不可达时按导出数据直接落库兜底
                     match self.add_doubao_account(cookies.clone()).await {
-                        Ok(_) => true,
+                        Ok(acc) => {
+                            created_id = Some(acc.id.clone());
+                            true
+                        }
                         Err(e) => {
                             if e.to_string().contains("已存在") {
                                 true
@@ -201,6 +217,7 @@ impl AccountManager {
                                 let exists = self.store.accounts.iter()
                                     .any(|a| a.platform == AccountPlatform::Doubao && a.user_id == fallback.user_id);
                                 if !exists {
+                                    created_id = Some(fallback.id.clone());
                                     self.store.accounts.push(fallback);
                                     if self.store.active_account_id.is_none() {
                                         self.store.active_account_id = Some(self.store.accounts.last().unwrap().id.clone());
@@ -213,8 +230,11 @@ impl AccountManager {
                         }
                     }
                 } else {
-                    match self.add_account(cookies).await {
-                        Ok(_) => true,
+                    match self.add_account(cookies.clone()).await {
+                        Ok(acc) => {
+                            created_id = Some(acc.id.clone());
+                            true
+                        }
                         Err(e) => {
                             !e.to_string().contains("已存在")
                         }
@@ -224,52 +244,91 @@ impl AccountManager {
                 false
             };
 
-            // 补丁阶段：无论是新建、已存在还是 fallback，统一补全导出时的来源 + OAuth 字段
-            // 顺序：先恢复 OAuth 凭证（决定账号类型），再按凭证修正 login_source
-            // （因为 add_account_by_token / add_account 只负责打基础凭证，来源和 OAuth 链需要额外恢复）
-            if !exported_user_id.is_empty() {
-                // 唯一键为 (platform, user_id)：只回填同平台同 user_id 的账号，避免同 user_id 跨平台串号
-                if let Some(acc) = self.store.accounts.iter_mut().find(|a| a.user_id == exported_user_id && a.platform == exported_platform) {
-                    if !exported_name.is_empty() {
-                        acc.name = exported_name.clone();
+            // 补丁阶段：统一补全元信息 + OAuth 凭证链 + 凭据覆盖。
+            // 目标账号来源：存量命中 → 本次新建 → 再按 (platform, user_id)/(platform, name) 兜底。
+            let target_index = existing_index.or_else(|| {
+                created_id.as_deref().and_then(|id| {
+                    self.store.accounts.iter().position(|a| a.id == id)
+                })
+            });
+            if let Some(acc) = target_index.and_then(|idx| self.store.accounts.get_mut(idx)) {
+                if !exported_name.is_empty() {
+                    acc.name = exported_name.clone();
+                }
+                if !exported_avatar.is_empty() {
+                    acc.avatar_url = exported_avatar.clone();
+                }
+                if !exported_region.is_empty() {
+                    acc.region = exported_region.clone();
+                }
+                // 恢复平台标记（老格式导入缺省 Trae）
+                acc.platform = exported_platform;
+                // 1. 先恢复 OAuth Native 凭证链（只要导出值有任何一个 OAuth 字段，就整体覆盖）
+                let has_oauth_in_export = oauth_enabled || oauth_refresh_token.is_some();
+                if has_oauth_in_export {
+                    acc.oauth_enabled = oauth_enabled;
+                    acc.oauth_refresh_token = oauth_refresh_token.clone();
+                    acc.oauth_refresh_expired_at = oauth_refresh_expired_at.clone();
+                    acc.oauth_public_key_pem = oauth_public_key_pem.clone();
+                    acc.oauth_private_key_pem = oauth_private_key_pem.clone();
+                    acc.oauth_device_id = oauth_device_id.clone();
+                    acc.oauth_machine_id = oauth_machine_id.clone();
+                    acc.oauth_host = oauth_host.clone();
+                }
+                // 2. 凭据覆盖：导入 Token 的 exp 比库里大才覆盖
+                //    （保证导入能修复过期账号，又不会用旧导出把仍在自动续签的账号打回旧状态）
+                if !token.is_empty() && imported_token_is_newer(acc.jwt_token.as_deref(), &token) {
+                    let imported_expired_at = crate::api::TraeApiClient::parse_jwt_exp(&token)
+                        .ok()
+                        .and_then(|exp| {
+                            chrono::DateTime::from_timestamp(exp, 0)
+                                .map(|dt| dt.to_rfc3339())
+                        });
+                    acc.jwt_token = Some(token.clone());
+                    acc.token_expired_at = imported_expired_at.clone();
+                    if !cookies.is_empty() {
+                        acc.cookies = cookies.clone();
+                        // 换了另一套 session，重置保活时间戳，避免导入后立刻被判 session 超 12h 而续签
+                        acc.last_cookie_renewal_at = Some(chrono::Utc::now().timestamp());
                     }
-                    if !exported_avatar.is_empty() {
-                        acc.avatar_url = exported_avatar.clone();
+                    // 导入的 Token 只存在于 TJ，客户端未持有
+                    acc.token_shared_with_client = false;
+                    acc.updated_at = chrono::Utc::now().timestamp();
+                    println!(
+                        "[{}] [INFO import] 已用导入 Token 覆盖账号 {}({})，新过期时间 {:?}",
+                        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                        acc.name, acc.id, imported_expired_at
+                    );
+                } else if !token.is_empty() {
+                    println!(
+                        "[{}] [INFO import] 账号 {}({}) 现有 Token 不早于导入 Token，保留原 Token",
+                        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                        acc.name, acc.id
+                    );
+                } else if exported_platform == AccountPlatform::Doubao
+                    && !cookies.is_empty()
+                    && acc.cookies != cookies
+                {
+                    // 豆包纯 Cookie 会话：没有 jwt，直接用导入的 cookies 覆盖
+                    acc.cookies = cookies.clone();
+                    acc.updated_at = chrono::Utc::now().timestamp();
+                }
+                // 3. 确保 token_expired_at 被正确解析（所有路径兜底：add_account_by_token / fallback / 已存在账号）
+                if acc.token_expired_at.is_none() {
+                    if let Some(jwt) = acc.jwt_token.as_deref() {
+                        acc.token_expired_at = crate::api::TraeApiClient::parse_jwt_exp(jwt)
+                            .ok()
+                            .and_then(|exp| {
+                                chrono::DateTime::from_timestamp(exp, 0)
+                                    .map(|dt| dt.to_rfc3339())
+                            });
                     }
-                    if !exported_region.is_empty() {
-                        acc.region = exported_region.clone();
-                    }
-                    // 恢复平台标记（老格式导入缺省 Trae）
-                    acc.platform = exported_platform;
-                    // 1. 先恢复 OAuth Native 凭证链（只要导出值有任何一个 OAuth 字段，就整体覆盖）
-                    let has_oauth_in_export = oauth_enabled || oauth_refresh_token.is_some();
-                    if has_oauth_in_export {
-                        acc.oauth_enabled = oauth_enabled;
-                        acc.oauth_refresh_token = oauth_refresh_token;
-                        acc.oauth_refresh_expired_at = oauth_refresh_expired_at;
-                        acc.oauth_public_key_pem = oauth_public_key_pem;
-                        acc.oauth_private_key_pem = oauth_private_key_pem;
-                        acc.oauth_device_id = oauth_device_id;
-                        acc.oauth_machine_id = oauth_machine_id;
-                        acc.oauth_host = oauth_host;
-                    }
-                    // 2. 确保 token_expired_at 被正确解析（所有路径兜底：add_account_by_token / fallback / 已存在账号）
-                    if acc.token_expired_at.is_none() {
-                        if let Some(jwt) = acc.jwt_token.as_deref() {
-                            acc.token_expired_at = crate::api::TraeApiClient::parse_jwt_exp(jwt)
-                                .ok()
-                                .and_then(|exp| {
-                                    chrono::DateTime::from_timestamp(exp, 0)
-                                        .map(|dt| dt.to_rfc3339())
-                                });
-                        }
-                    }
-                    // 3. 再设置 login_source：OAuth 凭证优先修正（对齐 AccountBrief 运行时逻辑）
-                    if acc.oauth_enabled {
-                        acc.login_source = AccountLoginSource::WebviewOauth;
-                    } else if exported_login_source != AccountLoginSource::Unknown {
-                        acc.login_source = exported_login_source;
-                    }
+                }
+                // 4. 再设置 login_source：OAuth 凭证优先修正（对齐 AccountBrief 运行时逻辑）
+                if acc.oauth_enabled {
+                    acc.login_source = AccountLoginSource::WebviewOauth;
+                } else if exported_login_source != AccountLoginSource::Unknown {
+                    acc.login_source = exported_login_source;
                 }
             }
 
@@ -282,4 +341,45 @@ impl AccountManager {
         Ok(imported_count)
     }
 
+    /// 定位导入目标账号：优先 (platform, user_id)，回退 (platform, name)。
+    /// 同名账号多于一个时不猜，返回 None，避免把凭据写到错误账号上。
+    fn find_import_target(&self, platform: AccountPlatform, user_id: &str, name: &str) -> Option<usize> {
+        if !user_id.is_empty() {
+            if let Some(idx) = self
+                .store
+                .accounts
+                .iter()
+                .position(|a| a.platform == platform && a.user_id == user_id)
+            {
+                return Some(idx);
+            }
+        }
+        if !name.is_empty() {
+            let mut matches = self
+                .store
+                .accounts
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.platform == platform && a.name == name);
+            if let Some((idx, _)) = matches.next() {
+                if matches.next().is_none() {
+                    return Some(idx);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// 判断导入的 Token 是否比账号当前 Token 更新（按 JWT exp 比较）。
+/// 目的：让导入能修复过期账号，同时避免用旧导出把仍在自动续签的账号打回旧状态。
+fn imported_token_is_newer(current: Option<&str>, imported: &str) -> bool {
+    let imported_exp = crate::api::TraeApiClient::parse_jwt_exp(imported).ok();
+    let current_exp = current.and_then(|t| crate::api::TraeApiClient::parse_jwt_exp(t).ok());
+    match (imported_exp, current_exp) {
+        (Some(new_exp), Some(old_exp)) => new_exp > old_exp,
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (None, None) => current != Some(imported),
+    }
 }

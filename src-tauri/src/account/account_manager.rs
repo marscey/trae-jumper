@@ -649,14 +649,17 @@ impl AccountManager {
             }
         }
 
-        // entitlement 路径 → user_id 可能从 entitlement 拿到（OAuth 账号常见情况）
+        // entitlement 路径 → user_id 兜底（仅当账号缺失 user_id 时填充）。
+        // ⚠️ 不能用 entitlement 的 user_id 覆盖已有 user_id：它是另一套 id 命名空间，
+        // 覆盖会改动账号主键，导致导入匹配、客户端活跃判定（l.user_id == account.user_id）全部失配。
         if let Some(euid) = entitlement_user_id {
-            if !euid.is_empty() && euid != updated.user_id {
-                println!(
-                    "[INFO refresh_account_info] entitlement user_id {} → {}",
-                    updated.user_id, euid
-                );
+            if !euid.is_empty() && updated.user_id.is_empty() {
                 updated.user_id = euid;
+            } else if !euid.is_empty() && euid != updated.user_id {
+                println!(
+                    "[INFO refresh_account_info] entitlement user_id {} 与账号 user_id {} 不一致，保留账号原值",
+                    euid, updated.user_id
+                );
             }
         }
 
