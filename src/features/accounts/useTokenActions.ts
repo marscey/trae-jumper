@@ -30,7 +30,13 @@ export function useTokenActions({
   const [renewingClientIds, setRenewingClientIds] = useState<Set<string>>(new Set());
 
   // 刷新单个账号
-  const handleRefreshAccount = useCallback(async (accountId: string) => {
+  // silent：内部流程（签到等）顺带触发的刷新不弹「数据刷新成功」，
+  // 避免在已有操作结果提示（如「签到成功」）之后再多弹一个刷新提示
+  const handleRefreshAccount = useCallback(async (
+    accountId: string,
+    options?: { silent?: boolean }
+  ) => {
+    const silent = options?.silent === true;
     // 防止重复刷新
     if (refreshingIds.has(accountId)) {
       return;
@@ -52,7 +58,7 @@ export function useTokenActions({
             a.id === accountId ? { ...a, ...(account || {}), doubao_quota: quota } : a
           )
         );
-        addToast("success", "数据刷新成功");
+        if (!silent) addToast("success", "数据刷新成功");
         return;
       }
       const [account, usage, credits, checkin] = await Promise.all([
@@ -71,10 +77,12 @@ export function useTokenActions({
         )
       );
       if (checkin) recordTraeCheckinStatus(accountId, checkin);
-      addToast("success", "数据刷新成功");
+      if (!silent) addToast("success", "数据刷新成功");
     } catch (err: any) {
       markTokenExpired(accountId, err);
-      addToast("error", err.message || "刷新失败");
+      // 静默刷新失败时也不打扰用户（外层流程已有结果提示），仅记录日志
+      if (silent) console.warn("[WARN] 后台刷新账号数据失败:", err);
+      else addToast("error", err.message || "刷新失败");
     } finally {
       setRefreshingIds((prev) => {
         const next = new Set(prev);
@@ -130,7 +138,8 @@ export function useTokenActions({
       await api.updateAccountToken(accountId, token);
       addToast("success", "Token 更新成功，账号数据已刷新");
       // 更新 Token 后刷新该账号数据（与右击"刷新数据"同一逻辑：状态标签、用量、积分）
-      await handleRefreshAccount(accountId);
+      // 提示语已包含"已刷新"，此处静默刷新，不再重复弹「数据刷新成功」
+      await handleRefreshAccount(accountId, { silent: true });
     } catch (err: any) {
       throw err; // 让弹窗显示错误
     }

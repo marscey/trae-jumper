@@ -18,7 +18,7 @@ interface UseCheckinActionsParams {
   /** 当前 tab 下选中的账号 id（用于批量签到"没选=全部、选了=选中"） */
   scopedSelectedIds: string[];
   /** 单账号数据刷新（来自 useTokenActions.handleRefreshAccount，签到成功后刷新积分） */
-  refreshAccount: (accountId: string) => Promise<void>;
+  refreshAccount: (accountId: string, options?: { silent?: boolean }) => Promise<void>;
 }
 
 /** 辅助：按平台过滤账号 */
@@ -81,7 +81,8 @@ export function useCheckinActions({
         );
         recordTraeCheckinStatus(accountId, checkedStatus);
         // 刷新一下账号积分汇总（签到后 +200 体现出来）
-        refreshAccount(accountId).catch(() => {});
+        // silent：刷新是签到流程的一部分，不再额外弹「数据刷新成功」
+        refreshAccount(accountId, { silent: true }).catch(() => {});
       } else {
         addToast("warning", `${account.email || account.name}：${result.message}`);
       }
@@ -108,8 +109,8 @@ export function useCheckinActions({
     addToast("info", `正在为 ${name} 执行豆包签到...`);
     try {
       const view = await api.doubaoCheckin(accountId);
-      // 后端已把签到结论写入账号缓存，重新拉取账号以刷新徽章
-      refreshAccount(accountId).catch(() => {});
+      // 后端已把签到结论写入账号缓存，重新拉取账号以刷新徽章（静默，不额外弹提示）
+      refreshAccount(accountId, { silent: true }).catch(() => {});
       if (view.checked_in) {
         addToast(
           "success",
@@ -119,8 +120,8 @@ export function useCheckinActions({
         addToast("warning", `${name}：签到未成功，今日可能无法签到`);
       }
     } catch (err: any) {
-      // 失败同样写入后端缓存（累计当天失败次数），刷新后徽章显示「签到失败 +N」
-      refreshAccount(accountId).catch(() => {});
+      // 失败同样写入后端缓存（累计当天失败次数），刷新后徽章显示「签到失败 +N」（静默）
+      refreshAccount(accountId, { silent: true }).catch(() => {});
       addToast("error", err.message || "豆包签到失败");
     }
   }, [accounts, addToast, refreshAccount]);
@@ -181,7 +182,7 @@ export function useCheckinActions({
           );
         }
         Promise.allSettled(
-          [...views.keys(), ...failedIds].map((id) => refreshAccount(id))
+          [...views.keys(), ...failedIds].map((id) => refreshAccount(id, { silent: true }))
         ).catch(() => {});
         const parts: string[] = [];
         if (ok > 0) parts.push(`签到成功 ${ok}`);
@@ -296,7 +297,7 @@ export function useCheckinActions({
               } : a)
             );
             recordTraeCheckinStatus(id, checkedStatus);
-            await refreshAccount(id).catch(() => {});
+            await refreshAccount(id, { silent: true }).catch(() => {});
           } else {
             fail++;
           }

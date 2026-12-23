@@ -31,6 +31,36 @@ impl AccountManager {
 
         self.require_trae(&account)?;
 
+        // ===== OAuth 设备绑定预检 =====
+        // 新版客户端（3.4.20+，尤其 3.4.42）登录态 self-managed：启动/续期时会用
+        // 自身 storage.json 里 icube-dc 设备密钥对 refreshToken 调 ExchangeToken 自刷，
+        // 服务端强校验 refreshToken 绑定的设备公钥与本次请求公钥一致。
+        // 若账号 OAuth 凭证绑定的公钥与客户端当前 icube-dc 公钥不一致（典型场景：
+        // 账号是早期 fallback 自建密钥对签发的，如 飞行森森 908c… vs 客户端 ce6bb5…），
+        // 写入后客户端会立刻报 401 20403 "Token device not match" 并 clearUserInfo，
+        // 表现为"切换不生效/切完变未登录"。这里提前拦截并提示重新 OAuth 授权登录，
+        // 避免无意义地 kill → 写 → 重启客户端后被清空。
+        if account.oauth_enabled {
+            if let Some(account_pub) = account.oauth_public_key_pem.as_deref() {
+                if let Ok(client_identity) = crate::machine::read_client_device_identity(None) {
+                    // 去掉 PEM 中的空白再比对，避免换行/缩进差异造成误判
+                    let normalize = |s: &str| s.split_whitespace().collect::<String>();
+                    let account_pub = normalize(account_pub);
+                    let client_pub = normalize(client_identity.public_key_pem.trim());
+                    if !account_pub.is_empty() && account_pub != client_pub {
+                        println!(
+                            "[WARN switch] 账号 {} 的 OAuth 凭证绑定公钥与客户端 icube-dc 设备身份不一致，拒绝切换（写进去会被客户端 20403 Token device not match 清空），需重新 OAuth 授权登录",
+                            account.name
+                        );
+                        return Err(anyhow!(
+                            "账号 {} 的 OAuth 凭证绑定的设备与当前 TRAE 客户端不一致（客户端升级或设备密钥已变化），切换后会被客户端登出。请在「添加账号 → OAuth 授权登录」中用该账号重新授权一次，再切换该账号。",
+                            account.name
+                        ));
+                    }
+                }
+            }
+        }
+
         // ===== Token 有效性守卫：写入客户端前先验证 Token 存活 =====
         let mut token = account.jwt_token.clone().filter(|t| !t.is_empty());
         if let Some(t) = token.as_deref() {
@@ -215,12 +245,20 @@ impl AccountManager {
         let clean_client_data = self.store.switch_as_new_device;
         let login_info_for_blocking = login_info.clone();
         let machine_id_clone = account.machine_id.clone();
+        // OAuth 账号：把签发 refreshToken 时绑定的 MachineID 传给 switch_trae_account，
+        // 用它对齐 telemetry.machineId（新版客户端 ExchangeToken 的 DeviceInfo.MachineID）。
+        let oauth_machine_id_clone = if account.oauth_enabled {
+            account.oauth_machine_id.clone()
+        } else {
+            None
+        };
         println!("[DEBUG-crash] switch_account: 准备 spawn_blocking (kill+write+launch)");
         let spawn_blocking_result: std::result::Result<(), anyhow::Error> = tokio::task::spawn_blocking(move || -> std::result::Result<(), anyhow::Error> {
             println!("[DEBUG-crash] spawn_blocking: 进入, 开始 switch_trae_account");
             crate::machine::switch_trae_account(
                 &login_info_for_blocking,
                 machine_id_clone.as_deref(),
+                oauth_machine_id_clone.as_deref(),
                 clean_client_data,
             )?;
             println!("[DEBUG-crash] spawn_blocking: switch_trae_account 完成, 开始 set_machine_guid");

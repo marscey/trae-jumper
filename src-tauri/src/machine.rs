@@ -1009,7 +1009,17 @@ pub fn write_trae_login_info_for_variant(info: &TraeLoginInfo, variant: Option<&
 /// `clean_client_data == true` 时清除 state.vscdb / Local State / IndexedDB / Local & Session Storage / Cookies，
 /// 该项会同时删除最近项目历史等客户端本地数据，仅供用户显式开启的"新设备登录"场景使用；
 /// 默认 false：仅替换登录身份与机器码，保留客户端本地数据。
-pub fn switch_trae_account(info: &TraeLoginInfo, machine_id: Option<&str>, clean_client_data: bool) -> Result<()> {
+///
+/// `oauth_machine_id`：OAuth 账号签发 refreshToken 时绑定的 MachineID（客户端
+/// `telemetry.machineId`）。新版客户端（3.4.20+）自刷 ExchangeToken 时会把
+/// `telemetry.machineId` 作为 DeviceInfo.MachineID 发送，存在绑定值时对齐回该值，
+/// 避免每次切换随机重置导致客户端设备身份漂移；非 OAuth 账号传 None 维持旧行为。
+pub fn switch_trae_account(
+    info: &TraeLoginInfo,
+    machine_id: Option<&str>,
+    oauth_machine_id: Option<&str>,
+    clean_client_data: bool,
+) -> Result<()> {
     // 0. 先关闭 Trae IDE
     kill_trae()?;
 
@@ -1103,7 +1113,16 @@ pub fn switch_trae_account(info: &TraeLoginInfo, machine_id: Option<&str>, clean
     obj.remove("iCubeAuthInfo://usertag");
 
     // 更新 telemetry ID
-    let new_telemetry_id = format!("{:x}", md5_hash(&new_machine_id));
+    // OAuth 账号：与签发 refreshToken 时绑定的 MachineID 对齐（客户端自刷 ExchangeToken
+    // 会把 telemetry.machineId 作为 MachineID 发送），不再每次切号随机重置；
+    // 非 OAuth 账号沿用原逻辑（由机器码派生）。
+    let new_telemetry_id = match oauth_machine_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(bound_mid) => {
+            println!("[INFO] OAuth 账号 telemetry.machineId 对齐凭证绑定的 MachineID: {}", bound_mid);
+            bound_mid.to_string()
+        }
+        None => format!("{:x}", md5_hash(&new_machine_id)),
+    };
     obj.insert("telemetry.machineId".to_string(), serde_json::Value::String(new_telemetry_id));
     obj.insert("telemetry.sqmId".to_string(), serde_json::Value::String(format!("{{{}}}", Uuid::new_v4().to_string().to_uppercase())));
     obj.insert("telemetry.devDeviceId".to_string(), serde_json::Value::String(Uuid::new_v4().to_string()));
